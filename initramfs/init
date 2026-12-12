@@ -40,6 +40,15 @@ SYS=ml; for a in $(cat /proc/cmdline); do case $a in gta2.sys=*) SYS=${a#gta2.sy
 case $SYS in *[!a-z0-9_-]*|'') SYS=ml ;; esac
 R=/data/gta2srv/$SYS/rootfs.img; k "system: $SYS"
 [ -f $R ] || fail "no $R"
+# one-time offline check + grow: touch /data/gta2srv/<sys>/fsck-request (the system does this
+# after the rootfs.img file was enlarged, or when the filesystem has errors)
+if [ -f /data/gta2srv/$SYS/fsck-request ] && [ -x /bin/e2fsck ]; then
+  k "checking and growing the system filesystem"
+  rm -f /data/gta2srv/$SYS/fsck-request; sync
+  /bin/e2fsck -fy $R > /data/gta2srv/$SYS/fsck.log 2>&1; echo "e2fsck rc=$?" >> /data/gta2srv/$SYS/fsck.log
+  /bin/resize2fs $R >> /data/gta2srv/$SYS/fsck.log 2>&1; echo "resize2fs rc=$?" >> /data/gta2srv/$SYS/fsck.log
+  sync
+fi
 mount -o loop,noatime,commit=30 $R /newroot || fail "rootfs mount failed"
 # files in /data/gta2srv/<sys>/inject/ are copied over the system on every mainline boot (fixes without loop mounts)
 if [ -d /data/gta2srv/$SYS/inject ]; then

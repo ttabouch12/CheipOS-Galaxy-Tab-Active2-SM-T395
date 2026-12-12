@@ -1,7 +1,7 @@
 From 128606bc3685ec124af289d9100cc185e6d43e67 Mon Sep 17 00:00:00 2001
 From: ttabouch12 <ttabouch12@users.noreply.github.com>
 Date: Thu, 19 Nov 2026 11:12:58 +0300
-Subject: [PATCH 14/43] clk: samsung: exynos7870: Add CPU cluster clocks
+Subject: [PATCH 14/44] clk: samsung: exynos7870: Add CPU cluster clocks
 
 Add CMU_CPUCL0 (0x10900000) and CMU_CPUCL1 (0x10800000) with their PLL1417x
 cluster PLLs, switch user muxes and the CPU clock, plus the CMU_MIF

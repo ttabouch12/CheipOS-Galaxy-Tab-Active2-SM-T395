@@ -1,0 +1,88 @@
+From e79e7941a201427d4019497023095f14865f7e75 Mon Sep 17 00:00:00 2001
+From: ttabouch12 <ttabouch12@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 19:56:45 +0000
+Subject: [PATCH 10/10] linux apps: Flathub (GNOME Software), Flatpak apps on
+ the home screen, Cheip Tube and Docker launchers
+
+---
+ shell/src/linux_apps.rs | 46 ++++++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 45 insertions(+), 1 deletion(-)
+
+diff --git a/shell/src/linux_apps.rs b/shell/src/linux_apps.rs
+index 10e939b..bb1911a 100644
+--- a/shell/src/linux_apps.rs
++++ b/shell/src/linux_apps.rs
+@@ -35,6 +35,10 @@ pub const CURATED: &[Curated] = &[
+     Curated { pkg: "dino", name: "Dino", summary: "Chat over XMPP", category: "Social", desktop: "im.dino.Dino", about: "Modern XMPP chat with encryption, group chats and file sharing.", hidden: false },
+     Curated { pkg: "komikku", name: "Komikku", summary: "Read manga and comics", category: "Books", desktop: "info.febvre.Komikku", about: "Reads manga, webtoons and comics from many online sources or from files, made for phones.", hidden: false },
+     Curated { pkg: "solanum", name: "Solanum", summary: "Focus timer", category: "Tools", desktop: "org.gnome.Solanum", about: "Work in short focused sessions with breaks in between, the Pomodoro way.", hidden: false },
++    // added for the Galaxy Tab Active2 port: app stores, Docker UI, YouTube client
++    Curated { pkg: "gnome-software", name: "Flathub", summary: "Install Linux apps from Flathub", category: "Tools", desktop: "org.gnome.Software", about: "GNOME Software with the Flathub repository: thousands of desktop Linux apps (Flatpak). Apps you install appear on the home screen.", hidden: false },
++    Curated { pkg: "cheip-tube", name: "Cheip Tube", summary: "YouTube with hardware video decoding", category: "Video", desktop: "org.cheipos.tube", about: "Search and watch YouTube without an account. Videos play in mpv with the hardware decoder.", hidden: true },
++    Curated { pkg: "cheip-docker", name: "Docker", summary: "Containers with a web UI (Portainer)", category: "Tools", desktop: "org.cheipos.docker", about: "Starts Docker and the Portainer web UI to run and manage containers.", hidden: true },
+     Curated { pkg: "gnome-mines", name: "Mines", summary: "Clear the field, mind the mines", category: "Games", desktop: "org.gnome.Mines", about: "The puzzle of the hidden mines, in small, medium and large fields.", hidden: true },
+ ];
+ 
+@@ -74,6 +78,9 @@ fn desktop_field(text: &str, key: &str) -> Option<String> {
+ 
+ /// The command line from the desktop file, without the %f %U field codes
+ pub fn command(id: &str) -> Option<Vec<String>> {
++    if let Some(appid) = id.strip_prefix("linux.flatpak:") {
++        return Some(vec!["flatpak".into(), "run".into(), appid.to_string()]);
++    }
+     let c = by_id(id)?;
+     let text = std::fs::read_to_string(desktop_path(c)).ok()?;
+     let exec = desktop_field(&text, "Exec")?;
+@@ -108,11 +115,48 @@ pub fn installed_pkgs() -> Vec<(String, String)> {
+ 
+ /// Installed Linux apps for the home: (shell id, name, icon)
+ pub fn installed_apps() -> Vec<(String, String, Option<PathBuf>)> {
+-    CURATED.iter().filter(|c| installed(c)).map(|c| (shell_id(c.pkg), c.name.to_string(), icon(c))).collect()
++    let mut v: Vec<_> = CURATED.iter().filter(|c| installed(c)).map(|c| (shell_id(c.pkg), c.name.to_string(), icon(c))).collect();
++    v.extend(flatpak_apps());
++    v
++}
++
++const FLATPAK_EXPORTS: &str = "/var/lib/flatpak/exports/share";
++
++/// Apps installed from Flathub (system Flatpak): (shell id, name, icon)
++pub fn flatpak_apps() -> Vec<(String, String, Option<PathBuf>)> {
++    let mut out = Vec::new();
++    let Ok(rd) = std::fs::read_dir(Path::new(FLATPAK_EXPORTS).join("applications")) else { return out };
++    for e in rd.flatten() {
++        let fname = e.file_name().to_string_lossy().to_string();
++        let Some(appid) = fname.strip_suffix(".desktop") else { continue };
++        let text = std::fs::read_to_string(e.path()).unwrap_or_default();
++        if desktop_field(&text, "NoDisplay").is_some_and(|v| v == "true") {
++            continue;
++        }
++        let name = desktop_field(&text, "Name").unwrap_or_else(|| appid.to_string());
++        let iname = desktop_field(&text, "Icon").unwrap_or_else(|| appid.to_string());
++        let mut icon = None;
++        for size in ["256x256", "128x128", "96x96", "64x64", "48x48"] {
++            let p = PathBuf::from(format!("{FLATPAK_EXPORTS}/icons/hicolor/{size}/apps/{iname}.png"));
++            if p.exists() {
++                icon = Some(p);
++                break;
++            }
++        }
++        if icon.is_none() {
++            icon = Some(PathBuf::from(format!("{FLATPAK_EXPORTS}/icons/hicolor/scalable/apps/{iname}.svg"))).filter(|p| p.exists());
++        }
++        out.push((format!("linux.flatpak:{appid}"), name, icon));
++    }
++    out.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()));
++    out
+ }
+ 
+ /// The Wayland app_id belongs to this Linux app
+ pub fn matches_app_id(app_id_lower: &str) -> Option<String> {
++    if let Some((id, _, _)) = flatpak_apps().into_iter().find(|(id, _, _)| id.to_lowercase().strip_prefix("linux.flatpak:") == Some(app_id_lower)) {
++        return Some(id);
++    }
+     CURATED
+         .iter()
+         .find(|c| installed(c) && (app_id_lower == c.desktop.to_lowercase() || app_id_lower.contains(&c.pkg.replace("gnome-", ""))))
+-- 
+2.47.3
+

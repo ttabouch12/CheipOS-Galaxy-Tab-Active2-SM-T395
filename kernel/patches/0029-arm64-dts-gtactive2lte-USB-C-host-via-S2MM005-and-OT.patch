@@ -1,7 +1,7 @@
 From a6527de8ebfc56bfb9922c65413b6e414af1548a Mon Sep 17 00:00:00 2001
 From: ttabouch12 <ttabouch12@users.noreply.github.com>
 Date: Sat, 21 Nov 2026 10:53:36 +0300
-Subject: [PATCH 29/43] arm64: dts: gtactive2lte: USB-C host via S2MM005 and
+Subject: [PATCH 29/44] arm64: dts: gtactive2lte: USB-C host via S2MM005 and
  OTG VBUS
 
 S2MM005 on i2c2 (vendor i2c@13850000) at 0x33, IRQ gpa1-3, VBUS from the

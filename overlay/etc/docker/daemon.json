@@ -1,0 +1,1 @@
+{ "data-root": "/userdata/gta2srv/docker", "storage-driver": "overlay2", "log-driver": "local", "log-opts": {"max-size": "5m"} }

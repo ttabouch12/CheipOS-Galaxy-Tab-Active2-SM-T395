@@ -1,7 +1,7 @@
 From 74528b2910a5e5d2483e455d1b769a67dd8151e3 Mon Sep 17 00:00:00 2001
 From: b <b@b>
 Date: Sat, 12 Dec 2026 13:36:57 +0000
-Subject: [PATCH 38/43] iio: light: add AMS TMD3725 driver; gtactive2lte:
+Subject: [PATCH 38/44] iio: light: add AMS TMD3725 driver; gtactive2lte:
  light-sensor@39 on i2c7
 
 ---

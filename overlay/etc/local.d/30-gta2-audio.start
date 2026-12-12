@@ -1,0 +1,12 @@
+#!/bin/sh
+# Galaxy Tab Active2 audio: COD3026X via s1402x mixer and I2S0 (ADMA reset fixed in kernel #12)
+for m in pl330 exynos7870_audmixer snd_soc_cod3026x snd_soc_i2s snd_soc_simple_card; do modprobe $m 2>/dev/null; done
+for i in 1 2 3 4 5 6 7 8 9 10; do [ -e /proc/asound/card0 ] && break; sleep 1; done
+A="amixer -q -c 0 sset"
+# stereo: speaker = left, earpiece = right (second speaker), headphones = L/R
+$A 'SPK Mixer DACL' on; $A 'SPK Mixer DACR' off
+$A 'EP Mixer DACR' on;  $A 'EP Mixer DACL' off
+$A 'HPL Mixer DACL' on; $A 'HPR Mixer DACR' on
+$A 'Speaker' on 2>/dev/null; $A 'Earpiece' on 2>/dev/null; $A 'Headphone' on 2>/dev/null
+$A 'DAC' 80% 2>/dev/null
+exit 0

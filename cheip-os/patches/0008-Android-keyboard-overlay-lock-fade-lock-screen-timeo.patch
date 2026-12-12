@@ -1,8 +1,8 @@
 From 441b3a12d3dd4f4ccbfd52cdc85e82a53db73d41 Mon Sep 17 00:00:00 2001
 From: gta2 <b@b>
 Date: Sat, 12 Dec 2026 16:01:38 +0000
-Subject: [PATCH 8/9] Android keyboard overlay, lock fade, lock-screen timeout,
- smoother Home, Android stays warm on 2 GB+
+Subject: [PATCH 08/10] Android keyboard overlay, lock fade, lock-screen
+ timeout, smoother Home, Android stays warm on 2 GB+
 
 - wl: Waydroid's IME toplevel (app_id waydroid.*inputmethod*) is drawn and
   touched over the Android app at the bottom, never focused; it was a

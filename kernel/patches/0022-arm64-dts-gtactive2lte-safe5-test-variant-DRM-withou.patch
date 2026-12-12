@@ -1,7 +1,7 @@
 From 9e2bbd1beee22dd1ee4881a20494bf85c7b8e0ee Mon Sep 17 00:00:00 2001
 From: ttabouch12 <ttabouch12@users.noreply.github.com>
 Date: Fri, 20 Nov 2026 11:35:44 +0300
-Subject: [PATCH 22/43] arm64: dts: gtactive2lte: safe5 test variant (DRM
+Subject: [PATCH 22/44] arm64: dts: gtactive2lte: safe5 test variant (DRM
  without DECON sysmmu)
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>

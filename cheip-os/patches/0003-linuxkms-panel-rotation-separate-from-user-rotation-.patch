@@ -1,7 +1,7 @@
 From 6e8f45ac148853442c83adef0232dc764f0e4015 Mon Sep 17 00:00:00 2001
 From: gta2 <b@b>
 Date: Sat, 12 Dec 2026 11:14:58 +0000
-Subject: [PATCH 3/9] linuxkms: panel rotation separate from user rotation
+Subject: [PATCH 03/10] linuxkms: panel rotation separate from user rotation
  (touch follows the user only); rotate: in_accel_mount_matrix, settle after 2
  readings
 

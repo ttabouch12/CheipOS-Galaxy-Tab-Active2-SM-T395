@@ -1,7 +1,7 @@
 From e3714b97f39b79f02aef464857fe5dcb1da931bd Mon Sep 17 00:00:00 2001
 From: ttabouch12 <ttabouch12@users.noreply.github.com>
 Date: Fri, 20 Nov 2026 08:44:55 +0300
-Subject: [PATCH 20/43] arm64: dts: exynos: gtactive2lte: TMU, thermal zone,
+Subject: [PATCH 20/44] arm64: dts: exynos: gtactive2lte: TMU, thermal zone,
  per-unit CPU voltages, test variants
 
 - TMU node and cpu-thermal zone (passive 90 C, critical 110 C)

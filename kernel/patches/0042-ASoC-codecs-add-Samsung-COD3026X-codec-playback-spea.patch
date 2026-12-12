@@ -1,7 +1,7 @@
 From 6f4310e8ecc6af6bb0b5721083deb53bb0c9e052 Mon Sep 17 00:00:00 2001
 From: gta2 <b@b>
 Date: Sat, 12 Dec 2026 19:28:24 +0000
-Subject: [PATCH 42/43] ASoC: codecs: add Samsung COD3026X codec (playback:
+Subject: [PATCH 42/44] ASoC: codecs: add Samsung COD3026X codec (playback:
  speaker, earpiece, headphones)
 
 ---

@@ -1,7 +1,7 @@
 From 9eebe98f63e783ab053667e112a33b0e32d56c37 Mon Sep 17 00:00:00 2001
 From: ttabouch12 <ttabouch12@users.noreply.github.com>
 Date: Thu, 19 Nov 2026 10:29:01 +0300
-Subject: [PATCH 02/43] dt-bindings: soc: samsung: add Exynos7870 sysreg and
+Subject: [PATCH 02/44] dt-bindings: soc: samsung: add Exynos7870 sysreg and
  PMU mipi-phy
 
 Allow the mipi-phy subnode in the Exynos7870 PMU and add the CAM0/DISP

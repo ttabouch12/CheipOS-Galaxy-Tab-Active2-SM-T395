@@ -1,8 +1,8 @@
 From f5601ddad0143d25a5e68932ed4cbfab6b91c65e Mon Sep 17 00:00:00 2001
 From: gta2 <b@b>
 Date: Sat, 12 Dec 2026 14:33:11 +0000
-Subject: [PATCH 6/9] shade: smooth expand; auto-brightness: smoothed lux, fine
- ramp; battery: 80% charge limit toggle
+Subject: [PATCH 06/10] shade: smooth expand; auto-brightness: smoothed lux,
+ fine ramp; battery: 80% charge limit toggle
 
 - quick tiles: labels always alive with a fixed width, faded by colour;
   extra tiles and slider uncovered by a clip, not opacity layers; tile

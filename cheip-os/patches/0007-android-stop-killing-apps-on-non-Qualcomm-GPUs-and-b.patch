@@ -1,7 +1,7 @@
 From b365ebd397d6562c473db8f82364186a8d331af6 Mon Sep 17 00:00:00 2001
 From: gta2 <b@b>
 Date: Sat, 12 Dec 2026 15:05:53 +0000
-Subject: [PATCH 7/9] android: stop killing apps on non-Qualcomm GPUs and
+Subject: [PATCH 07/10] android: stop killing apps on non-Qualcomm GPUs and
  big-RAM devices
 
 gpu_free_mb() assumed an msm VRAM carveout (64 MB guess): on Mali it always

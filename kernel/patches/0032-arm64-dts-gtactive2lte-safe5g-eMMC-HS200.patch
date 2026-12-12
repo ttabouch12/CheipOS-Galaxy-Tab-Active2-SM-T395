@@ -1,7 +1,7 @@
 From c65946acef38434a9988678236d000d8bf1e07c5 Mon Sep 17 00:00:00 2001
 From: ttabouch12 <ttabouch12@users.noreply.github.com>
 Date: Sat, 21 Nov 2026 23:42:45 +0300
-Subject: [PATCH 32/43] arm64: dts: gtactive2lte-safe5g: eMMC HS200
+Subject: [PATCH 32/44] arm64: dts: gtactive2lte-safe5g: eMMC HS200
 
 CIU clock 800 MHz (assigned-clock-rates on DOUT_MIF_CMU_FSYS_MMC0) so the
 ciu-div 3 gives the 200 MHz HS200 card clock, plus mmc-hs200-1_8v. Tuning

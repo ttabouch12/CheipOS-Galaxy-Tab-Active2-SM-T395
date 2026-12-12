@@ -1,7 +1,7 @@
 From 71de97b5039abc3d52ddc5e43a711d202373e2ae Mon Sep 17 00:00:00 2001
 From: gta2 <b@b>
 Date: Sat, 12 Dec 2026 11:47:57 +0000
-Subject: [PATCH 4/9] shell: hardware-key navigation mode (no gesture bar);
+Subject: [PATCH 04/10] shell: hardware-key navigation mode (no gesture bar);
  every expanded shade tile shows its name
 
 ---

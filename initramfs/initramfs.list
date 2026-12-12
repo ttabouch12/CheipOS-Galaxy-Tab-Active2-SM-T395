@@ -8,3 +8,13 @@ dir /bin 0755 0 0
 file /bin/busybox /home/dev/gta2/initramfs/busybox 0755 0 0
 file /init /home/dev/gta2/initramfs/init 0755 0 0
 dir /pstore 0755 0 0
+dir /lib 0755 0 0
+file /lib/ld-musl-aarch64.so.1 /home/dev/gta2/initramfs/e2/ld-musl-aarch64.so.1 0755 0 0
+file /lib/libext2fs.so.2 /home/dev/gta2/initramfs/e2/libext2fs.so.2 0755 0 0
+file /lib/libcom_err.so.2 /home/dev/gta2/initramfs/e2/libcom_err.so.2 0755 0 0
+file /lib/libblkid.so.1 /home/dev/gta2/initramfs/e2/libblkid.so.1 0755 0 0
+file /lib/libuuid.so.1 /home/dev/gta2/initramfs/e2/libuuid.so.1 0755 0 0
+file /lib/libe2p.so.2 /home/dev/gta2/initramfs/e2/libe2p.so.2 0755 0 0
+file /lib/libeconf.so.0 /home/dev/gta2/initramfs/e2/libeconf.so.0 0755 0 0
+file /bin/e2fsck /home/dev/gta2/initramfs/e2/e2fsck 0755 0 0
+file /bin/resize2fs /home/dev/gta2/initramfs/e2/resize2fs 0755 0 0

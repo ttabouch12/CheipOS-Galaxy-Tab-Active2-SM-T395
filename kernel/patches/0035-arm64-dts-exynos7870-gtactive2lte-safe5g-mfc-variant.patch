@@ -1,7 +1,7 @@
 From ec5a99f95cd576877574d3dc2724aadbb946a4bd Mon Sep 17 00:00:00 2001
 From: ttabouch12 <ttabouch12@users.noreply.github.com>
 Date: Sun, 22 Nov 2026 14:34:31 +0300
-Subject: [PATCH 35/43] arm64: dts: exynos7870-gtactive2lte: safe5g-mfc variant
+Subject: [PATCH 35/44] arm64: dts: exynos7870-gtactive2lte: safe5g-mfc variant
  with MFC video codec
 
 Adds the MFCMSCL power domain (PMU 0x10484060), the MFC SysMMU

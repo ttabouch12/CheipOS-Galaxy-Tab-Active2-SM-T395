@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Docker
+Comment=Containers with the Portainer web UI
+Exec=/usr/local/bin/cheip-docker
+Icon=org.cheipos.docker
+Categories=System;

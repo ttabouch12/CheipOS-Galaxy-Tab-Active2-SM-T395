@@ -13,13 +13,17 @@
 - Device tree nodes and a `simple-audio-card` with widgets *Speaker*, *Earpiece*, *Headphones*.
 - Planned stereo layout: **speaker = left, earpiece = right** (the earpiece is used as a second speaker), headphones = normal stereo.
 
-## Blocker: the ADMA hangs the bus
-- With `PL330_DMA=y` the kernel panics at boot in `amba_read_periphid` (synchronous external abort reading 0x14890fe0).
-- With `PL330_DMA=m`, loading it freezes the tablet.
-- Facts measured from userspace: DISPAUD CMU gates 0x148d0810/0814 = 0xf, 0x82c = 0x3, 0x830 = 0x1 (open); `DISPAUD_CFG` 0x148f1000 = 0 (no reset asserted); mixer 0x14880000 reads 0x3; ADMA ID registers read 0 or hang.
-- Suspects: (1) the ADMA is configured secure by TrustZone (the vendor kernel routes audio through the LPASS/ABOX path with an SMC), (2) Q-channel auto clock gating keeps the block off until a QCH override is written, (3) a missing PMU power domain / LPASS enable step.
-- Safety: the audio modules are blacklisted in `/etc/modprobe.d/gta2-audio-blacklist.conf`, so the system always boots. Do not remove it unless you are testing with a way to force a reboot.
+## The ADMA hang — solved
+- Symptom: with `PL330_DMA=y` the kernel panicked at boot in `amba_read_periphid` (synchronous external abort at 0x14890fe0); with `=m`, loading it froze the tablet.
+- Cause: the PL330 needs a **reset pulse** after power-up. Samsung's `lpass_enable()` toggles all four software resets in `DISPAUD_CFG` (0x148f1000: bit 0 mixer, 1 MI2S, 2 AMP, 3 ADMA, active high). Mainline never did, so the block stayed dead on the bus.
+- Proof (from userspace, under the hardware watchdog): set bit 3, wait, clear it, then read the ADMA ID registers: `0x30 0x13 0x34 0x00` = periph ID `0x00341330`.
+- Fix: `drivers/reset/reset-exynos7870-dispaud.c` pulses the resets at probe and is a reset provider; the ADMA node has `resets = <&dispaud_rst 3>`, `reset-names = "dma"` and `arm,primecell-periphid = <0x00341330>`.
+- Result (kernel #12): `dma-pl330 14890000.dma-controller: Loaded driver for PL330 DMAC-341330`, sound card `GalaxyTabActive2` registers, `speaker-test` runs and the ADMA interrupt counts.
+
+## Setup at boot
+`/etc/local.d/30-gta2-audio.start` loads the modules and sets the routing: `SPK Mixer DACL` on (speaker = left), `EP Mixer DACR` on (earpiece = right), headphones L/R.
 
 ## Next steps
-1. Find the QCH and secure-config registers for DISPAUD in the vendor tree (`drivers/soc/samsung/`, `exynos7870 cal`), and the SMC used by `lpass` on 7870.
-2. If the ADMA stays unreachable: use I2S without DMA is not practical; alternatively ask the secure world (SMC) to release it as the vendor driver does.
+1. Confirm by ear: speaker, earpiece, headphones (jack detection).
+2. Microphone: COD3026X ADC capture path + mixer record path.
+3. PulseAudio/PipeWire UCM profile so the volume keys and Settings control the card.

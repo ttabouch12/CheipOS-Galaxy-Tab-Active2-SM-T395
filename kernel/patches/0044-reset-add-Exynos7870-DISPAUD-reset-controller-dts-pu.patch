@@ -1,0 +1,258 @@
+From 71aca36aac71920768732adb654369bb92cd6b22 Mon Sep 17 00:00:00 2001
+From: ttabouch12 <ttabouch12@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 19:51:04 +0000
+Subject: [PATCH 44/44] reset: add Exynos7870 DISPAUD reset controller; dts:
+ pulse ADMA reset before PL330 probe
+
+---
+ .../exynos/exynos7870-gtactive2lte-safe5g.dts |  13 +-
+ .../dts/exynos/exynos7870-gtactive2lte.dts    |  13 +-
+ drivers/reset/Kconfig                         |   8 +
+ drivers/reset/Makefile                        |   1 +
+ drivers/reset/reset-exynos7870-dispaud.c      | 140 ++++++++++++++++++
+ 5 files changed, 173 insertions(+), 2 deletions(-)
+ create mode 100644 drivers/reset/reset-exynos7870-dispaud.c
+
+diff --git a/arch/arm64/boot/dts/exynos/exynos7870-gtactive2lte-safe5g.dts b/arch/arm64/boot/dts/exynos/exynos7870-gtactive2lte-safe5g.dts
+index 56ead494f..7a650db54 100644
+--- a/arch/arm64/boot/dts/exynos/exynos7870-gtactive2lte-safe5g.dts
++++ b/arch/arm64/boot/dts/exynos/exynos7870-gtactive2lte-safe5g.dts
+@@ -1160,9 +1160,19 @@ magnetometer@c {
+  * bck-mcko-mode), codec cod3026x@04 on the PMIC's hsi2c0.
+  */
+ &{/soc@0} {
++	dispaud_rst: reset-controller@148f1000 {
++		compatible = "samsung,exynos7870-dispaud-reset";
++		reg = <0x148f1000 0x4>;
++		clocks = <&cmu_dispaud CLK_GOUT_DISPAUD_APB_AUD>,
++			 <&cmu_dispaud CLK_GOUT_DISPAUD_APB_AUD_AMP>;
++		#reset-cells = <1>;
++	};
++
+ 	adma: dma-controller@14890000 {
+ 		compatible = "arm,pl330", "arm,primecell";
+-		arm,primecell-periphid = <0x00041330>;
++		arm,primecell-periphid = <0x00341330>;
++		resets = <&dispaud_rst 3>;
++		reset-names = "dma";
+ 		reg = <0x14890000 0x1000>;
+ 		interrupts = <GIC_SPI 73 IRQ_TYPE_LEVEL_HIGH>;
+ 		clocks = <&cmu_dispaud CLK_GOUT_DISPAUD_APB_AUD_AMP>;
+@@ -1172,6 +1182,7 @@ adma: dma-controller@14890000 {
+ 
+ 	audmixer: audio-mixer@14880000 {
+ 		compatible = "samsung,exynos7870-audmixer";
++		resets = <&dispaud_rst 0>;
+ 		reg = <0x14880000 0x200>;
+ 		clocks = <&cmu_dispaud CLK_GOUT_DISPAUD_MIXER_AUD_SYSCLK>,
+ 			 <&cmu_dispaud CLK_GOUT_DISPAUD_APB_AUD>;
+diff --git a/arch/arm64/boot/dts/exynos/exynos7870-gtactive2lte.dts b/arch/arm64/boot/dts/exynos/exynos7870-gtactive2lte.dts
+index 23437c3b1..5487363b4 100644
+--- a/arch/arm64/boot/dts/exynos/exynos7870-gtactive2lte.dts
++++ b/arch/arm64/boot/dts/exynos/exynos7870-gtactive2lte.dts
+@@ -1149,9 +1149,19 @@ magnetometer@c {
+  * bck-mcko-mode), codec cod3026x@04 on the PMIC's hsi2c0.
+  */
+ &{/soc@0} {
++	dispaud_rst: reset-controller@148f1000 {
++		compatible = "samsung,exynos7870-dispaud-reset";
++		reg = <0x148f1000 0x4>;
++		clocks = <&cmu_dispaud CLK_GOUT_DISPAUD_APB_AUD>,
++			 <&cmu_dispaud CLK_GOUT_DISPAUD_APB_AUD_AMP>;
++		#reset-cells = <1>;
++	};
++
+ 	adma: dma-controller@14890000 {
+ 		compatible = "arm,pl330", "arm,primecell";
+-		arm,primecell-periphid = <0x00041330>;
++		arm,primecell-periphid = <0x00341330>;
++		resets = <&dispaud_rst 3>;
++		reset-names = "dma";
+ 		reg = <0x14890000 0x1000>;
+ 		interrupts = <GIC_SPI 73 IRQ_TYPE_LEVEL_HIGH>;
+ 		clocks = <&cmu_dispaud CLK_GOUT_DISPAUD_APB_AUD_AMP>;
+@@ -1161,6 +1171,7 @@ adma: dma-controller@14890000 {
+ 
+ 	audmixer: audio-mixer@14880000 {
+ 		compatible = "samsung,exynos7870-audmixer";
++		resets = <&dispaud_rst 0>;
+ 		reg = <0x14880000 0x200>;
+ 		clocks = <&cmu_dispaud CLK_GOUT_DISPAUD_MIXER_AUD_SYSCLK>,
+ 			 <&cmu_dispaud CLK_GOUT_DISPAUD_APB_AUD>;
+diff --git a/drivers/reset/Kconfig b/drivers/reset/Kconfig
+index b3b9e0f9d..50fe7f9bd 100644
+--- a/drivers/reset/Kconfig
++++ b/drivers/reset/Kconfig
+@@ -86,6 +86,14 @@ config RESET_EYEQ
+ 	  Registers are located in a shared register region called OLB. EyeQ6H
+ 	  has multiple reset instances.
+ 
++config RESET_EXYNOS7870_DISPAUD
++	tristate "Exynos7870 DISPAUD (audio) software reset controller"
++	depends on ARCH_EXYNOS || COMPILE_TEST
++	default ARCH_EXYNOS
++	help
++	  Software resets of the Exynos7870 audio block (mixer, I2S, ADMA).
++	  The audio PL330 DMA needs a reset pulse before it can be accessed.
++
+ config RESET_GPIO
+ 	tristate "GPIO reset controller"
+ 	depends on GPIOLIB
+diff --git a/drivers/reset/Makefile b/drivers/reset/Makefile
+index f7934f9fb..6b42676f1 100644
+--- a/drivers/reset/Makefile
++++ b/drivers/reset/Makefile
+@@ -49,3 +49,4 @@ obj-$(CONFIG_RESET_UNIPHIER) += reset-uniphier.o
+ obj-$(CONFIG_RESET_UNIPHIER_GLUE) += reset-uniphier-glue.o
+ obj-$(CONFIG_RESET_ZYNQ) += reset-zynq.o
+ obj-$(CONFIG_RESET_ZYNQMP) += reset-zynqmp.o
++obj-$(CONFIG_RESET_EXYNOS7870_DISPAUD) += reset-exynos7870-dispaud.o
+diff --git a/drivers/reset/reset-exynos7870-dispaud.c b/drivers/reset/reset-exynos7870-dispaud.c
+new file mode 100644
+index 000000000..08ead4988
+--- /dev/null
++++ b/drivers/reset/reset-exynos7870-dispaud.c
+@@ -0,0 +1,140 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Samsung Exynos7870 DISPAUD (LPASS) software reset controller.
++ *
++ * DISPAUD_CFG (LPASS base + 0x1000) holds active-high software resets:
++ *   bit 0: audio mixer, bit 1: MI2S (I2S0), bit 2: AMP I2S, bit 3: ADMA (PL330)
++ *
++ * The audio DMA (PL330) does not answer bus accesses after power-up until it
++ * has seen a reset pulse; without it any register read stalls the
++ * interconnect. Samsung's driver pulses all four resets in lpass_enable();
++ * this driver does the same at probe and exposes the lines to consumers.
++ */
++#include <linux/clk.h>
++#include <linux/delay.h>
++#include <linux/io.h>
++#include <linux/mod_devicetable.h>
++#include <linux/module.h>
++#include <linux/platform_device.h>
++#include <linux/reset-controller.h>
++#include <linux/spinlock.h>
++
++#define DISPAUD_NR_RESETS	4
++
++struct dispaud_rst {
++	struct reset_controller_dev rcdev;
++	void __iomem *base;
++	spinlock_t lock;
++};
++
++static inline struct dispaud_rst *to_dispaud_rst(struct reset_controller_dev *rc)
++{
++	return container_of(rc, struct dispaud_rst, rcdev);
++}
++
++static int dispaud_rst_update(struct reset_controller_dev *rc, unsigned long id,
++			      bool assert)
++{
++	struct dispaud_rst *d = to_dispaud_rst(rc);
++	unsigned long flags;
++	u32 val;
++
++	spin_lock_irqsave(&d->lock, flags);
++	val = readl(d->base);
++	if (assert)
++		val |= BIT(id);
++	else
++		val &= ~BIT(id);
++	writel(val, d->base);
++	spin_unlock_irqrestore(&d->lock, flags);
++	return 0;
++}
++
++static int dispaud_rst_assert(struct reset_controller_dev *rc, unsigned long id)
++{
++	return dispaud_rst_update(rc, id, true);
++}
++
++static int dispaud_rst_deassert(struct reset_controller_dev *rc, unsigned long id)
++{
++	return dispaud_rst_update(rc, id, false);
++}
++
++static int dispaud_rst_reset(struct reset_controller_dev *rc, unsigned long id)
++{
++	dispaud_rst_update(rc, id, true);
++	udelay(100);
++	dispaud_rst_update(rc, id, false);
++	udelay(10);
++	return 0;
++}
++
++static int dispaud_rst_status(struct reset_controller_dev *rc, unsigned long id)
++{
++	return !!(readl(to_dispaud_rst(rc)->base) & BIT(id));
++}
++
++static const struct reset_control_ops dispaud_rst_ops = {
++	.assert = dispaud_rst_assert,
++	.deassert = dispaud_rst_deassert,
++	.reset = dispaud_rst_reset,
++	.status = dispaud_rst_status,
++};
++
++static int dispaud_rst_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct clk_bulk_data *clks;
++	struct dispaud_rst *d;
++	unsigned long id;
++	int ret;
++
++	d = devm_kzalloc(dev, sizeof(*d), GFP_KERNEL);
++	if (!d)
++		return -ENOMEM;
++
++	d->base = devm_platform_ioremap_resource(pdev, 0);
++	if (IS_ERR(d->base))
++		return PTR_ERR(d->base);
++
++	/* the resets are synchronous: keep the DISPAUD bus clocks running */
++	ret = devm_clk_bulk_get_all_enabled(dev, &clks);
++	if (ret < 0)
++		return dev_err_probe(dev, ret, "failed to enable clocks\n");
++
++	spin_lock_init(&d->lock);
++	d->rcdev.owner = THIS_MODULE;
++	d->rcdev.ops = &dispaud_rst_ops;
++	d->rcdev.of_node = dev->of_node;
++	d->rcdev.nr_resets = DISPAUD_NR_RESETS;
++
++	/* same order as Samsung's lpass_enable(): mixer, amp, i2s, dma */
++	dispaud_rst_reset(&d->rcdev, 0);
++	dispaud_rst_reset(&d->rcdev, 2);
++	dispaud_rst_reset(&d->rcdev, 1);
++	dispaud_rst_reset(&d->rcdev, 3);
++	for (id = 0; id < DISPAUD_NR_RESETS; id++)
++		if (dispaud_rst_status(&d->rcdev, id))
++			dev_warn(dev, "reset %lu still asserted\n", id);
++
++	return devm_reset_controller_register(dev, &d->rcdev);
++}
++
++static const struct of_device_id dispaud_rst_of_match[] = {
++	{ .compatible = "samsung,exynos7870-dispaud-reset" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, dispaud_rst_of_match);
++
++static struct platform_driver dispaud_rst_driver = {
++	.probe = dispaud_rst_probe,
++	.driver = {
++		.name = "exynos7870-dispaud-reset",
++		.of_match_table = dispaud_rst_of_match,
++		.suppress_bind_attrs = true,
++	},
++};
++module_platform_driver(dispaud_rst_driver);
++
++MODULE_DESCRIPTION("Exynos7870 DISPAUD software reset controller");
++MODULE_LICENSE("GPL");
+-- 
+2.47.3
+

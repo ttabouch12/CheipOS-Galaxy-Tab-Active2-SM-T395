@@ -1,7 +1,7 @@
 From ef0d086e279ab859c3c73d13e3e1ffb900dd71d3 Mon Sep 17 00:00:00 2001
 From: gta2 <b@b>
 Date: Sat, 12 Dec 2026 18:51:46 +0000
-Subject: [PATCH 9/9] wl: accept every dmabuf format Android may send; match
+Subject: [PATCH 09/10] wl: accept every dmabuf format Android may send; match
  the IME window case-insensitively
 
 Only 4 RGB formats were offered: a YUV video buffer (LibreTube) was a

@@ -1,7 +1,7 @@
 From 8cb47179dac3c4c6a275d754fe0211b3b561e9ee Mon Sep 17 00:00:00 2001
 From: gta2 <b@b>
 Date: Sat, 12 Dec 2026 14:33:11 +0000
-Subject: [PATCH 39/43] iio: tmd3725: never sleep in read (gain switch applies
+Subject: [PATCH 39/44] iio: tmd3725: never sleep in read (gain switch applies
  next cycle)
 
 ---

@@ -1,7 +1,7 @@
 From 297d6566e8948bde18660ff42e4be961c7bd8fa6 Mon Sep 17 00:00:00 2001
 From: ttabouch12 <ttabouch12@users.noreply.github.com>
 Date: Thu, 19 Nov 2026 18:02:39 +0300
-Subject: [PATCH 16/43] arm64: dts: exynos: gtactive2lte: add SM5705 power and
+Subject: [PATCH 16/44] arm64: dts: exynos: gtactive2lte: add SM5705 power and
  CPU supplies
 
 Describe the SM5705 charger, fuel gauge and MUIC, wire the MUIC to the

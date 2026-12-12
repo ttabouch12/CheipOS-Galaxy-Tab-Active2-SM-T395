@@ -1,7 +1,7 @@
 From bb8bd72e45d89c8c1096adc38eaa320b01258402 Mon Sep 17 00:00:00 2001
 From: ttabouch12 <ttabouch12@users.noreply.github.com>
 Date: Fri, 20 Nov 2026 13:00:03 +0300
-Subject: [PATCH 23/43] arm64: dts: gtactive2lte: simplefb is XRGB8888
+Subject: [PATCH 23/44] arm64: dts: gtactive2lte: simplefb is XRGB8888
  (x8r8g8b8)
 
 The boot firmware leaves DECON scanning out XRGB8888; declaring

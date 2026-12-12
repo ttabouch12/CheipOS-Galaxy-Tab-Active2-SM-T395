@@ -1,7 +1,7 @@
 From 218f6b249900b9e7e285e4eddf9de7e04e74abac Mon Sep 17 00:00:00 2001
 From: gta2 <b@b>
 Date: Sat, 12 Dec 2026 13:37:02 +0000
-Subject: [PATCH 5/9] bluetooth: cap btctl at 6 s, one list refresh at a time
+Subject: [PATCH 05/10] bluetooth: cap btctl at 6 s, one list refresh at a time
 
 A stalled BlueZ made the scan's 3 s refresh stack bluetoothctl calls
 until dbus-daemon burned ~30% of a core and the UI stuttered.
