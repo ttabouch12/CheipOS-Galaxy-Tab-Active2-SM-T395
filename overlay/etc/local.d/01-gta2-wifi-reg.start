@@ -1,0 +1,7 @@
+#!/bin/sh
+# cfg80211 is built in and starts before the root filesystem: it could not
+# read regulatory.db and stayed on the world domain (legacy rates only).
+# Read it now and set the country, so 5 GHz gets 80 MHz channels.
+iw reg reload 2>/dev/null
+iw reg set TR 2>/dev/null
+exit 0

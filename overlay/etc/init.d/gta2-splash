@@ -1,0 +1,14 @@
+#!/sbin/openrc-run
+# Cheip boot logo. The OpenRC plymouth plugin starts too early here: the
+# display stack (exynosdrm, panel) are modules that udev loads later, so
+# nothing was drawn and the boot showed text. Start Plymouth once the DRM
+# device exists; cheip-shell's start_pre quits it with --retain-splash.
+description="Cheip OS boot splash"
+depend() { need udev; after udev-settle; before cheip-shell; }
+start() {
+	grep -qw splash /proc/cmdline || return 0
+	n=0; while [ ! -e /dev/dri/card0 ] && [ $n -lt 40 ]; do sleep 0.1; n=$((n+1)); done
+	pgrep -x plymouthd >/dev/null || plymouthd --mode=boot --pid-file=/run/plymouth/pid
+	plymouth show-splash && echo "$(cut -d' ' -f1 /proc/uptime) wait=$n" > /run/gta2-splash-shown
+	return 0
+}

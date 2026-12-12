@@ -1,0 +1,345 @@
+From 441b3a12d3dd4f4ccbfd52cdc85e82a53db73d41 Mon Sep 17 00:00:00 2001
+From: gta2 <b@b>
+Date: Sat, 12 Dec 2026 16:01:38 +0000
+Subject: [PATCH 8/9] Android keyboard overlay, lock fade, lock-screen timeout,
+ smoother Home, Android stays warm on 2 GB+
+
+- wl: Waydroid's IME toplevel (app_id waydroid.*inputmethod*) is drawn and
+  touched over the Android app at the bottom, never focused; it was a
+  window of its own and never shown (no keyboard in Android apps)
+- power key: 220 ms fade to black before the panel goes off, 340 ms fade
+  in on wake
+- lock screen turns off after 10 s untouched
+- Home/Back: no synchronous GPU snapshot when read-back is slow (>40 ms)
+- 2 GB+ RAM: Android frozen only after 10 min out of it, never paged out
+---
+ shell/src/controller.rs | 53 +++++++++++++++++++++++++-
+ shell/src/ctl_wl.rs     | 10 ++++-
+ shell/src/wl.rs         | 83 ++++++++++++++++++++++++++++++++++++++++-
+ shell/ui/data.slint     |  3 ++
+ shell/ui/main.slint     | 11 +++++-
+ 5 files changed, 155 insertions(+), 5 deletions(-)
+
+diff --git a/shell/src/controller.rs b/shell/src/controller.rs
+index af93910..db602d6 100644
+--- a/shell/src/controller.rs
++++ b/shell/src/controller.rs
+@@ -804,6 +804,8 @@ pub fn on_key(k: crate::keys::Key) {
+                 stop_ring(&mut s);
+                 return;
+             }
++            let commit = VEIL_COMMIT.with(|v| v.get());
++            if !commit {
+             // Pressed twice quickly: the camera, from anywhere (Settings > Gestures)
+             thread_local! { static LAST_POWER: std::cell::Cell<u64> = const { std::cell::Cell::new(0) }; }
+             let now_ms = crate::keys::mono_ms();
+@@ -856,6 +858,27 @@ pub fn on_key(k: crate::keys::Key) {
+                 g.invoke_open_app(target.into(), w.width / 2.0 - 28.0, w.height / 2.0 - 28.0, 56.0);
+                 return;
+             }
++            }
++            // going off: fade to black first, the panel goes off 230 ms later.
++            // A press during the fade turns it off at once
++            if !commit && !s.screen_off {
++                if VEIL_NOW.with(|v| v.replace(false)) {
++                    // second press during the fade: off now
++                } else if s.live && s.call.is_none() {
++                    VEIL_NOW.with(|v| v.set(true));
++                    ui.global::<Shell>().set_veil(1.0);
++                    drop(s);
++                    slint::Timer::single_shot(std::time::Duration::from_millis(230), || {
++                        if !VEIL_NOW.with(|v| v.replace(false)) {
++                            return;
++                        }
++                        VEIL_COMMIT.with(|v| v.set(true));
++                        on_key(crate::keys::Key::Power);
++                        VEIL_COMMIT.with(|v| v.set(false));
++                    });
++                    return;
++                }
++            }
+             s.screen_off = !s.screen_off;
+             if !s.screen_off {
+                 crate::keys::touch_activity();
+@@ -905,6 +928,12 @@ pub fn on_key(k: crate::keys::Key) {
+ 
+ thread_local! {
+     static STANDBY: RefCell<Option<slint::Timer>> = const { RefCell::new(None) };
++    /// lock fade running (power pressed, panel still on)
++    static VEIL_NOW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
++    /// the fade's end: the screen-off itself, no double-press check
++    static VEIL_COMMIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
++    /// reading the app's picture back from the GPU was slow (ms)
++    static SNAP_MS: std::cell::Cell<u128> = const { std::cell::Cell::new(0) };
+ }
+ 
+ /// The other Android apps open in the recent apps, not kept awake: with
+@@ -2175,7 +2204,16 @@ fn capture_app(ui: &AppWindow) {
+     }
+     let id = g.get_app_id().to_string();
+     ui.global::<Shell>().set_capturing(true);
++    let t0 = std::time::Instant::now();
+     let buf = ui.window().take_snapshot();
++    let ms = t0.elapsed().as_millis();
++    SNAP_MS.with(|m| m.set(ms));
++    if ms > 40 {
++        thread_local! { static TOLD_SLOW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
++        if !TOLD_SLOW.with(|t| t.replace(true)) {
++            eprintln!("recents: app picture took {ms} ms, Home and Back draw the icon instead");
++        }
++    }
+     ui.global::<Shell>().set_capturing(false);
+     let buf = match buf {
+         Ok(b) => b,
+@@ -2847,6 +2885,13 @@ fn screen_timeout_tick(ui: &AppWindow) {
+     let Some(st) = shared() else { return };
+     let idx = ui.global::<Sys>().get_screen_timeout().clamp(0, 5) as usize;
+     let limit = TIMEOUTS[idx];
++    // the lock screen goes off after 10 s untouched, whatever the timeout
++    // (it stayed on forever when woken by the power key, 12/12)
++    let limit = if ui.global::<Shell>().get_screen() == crate::ScreenId::Lock {
++        if limit == 0 { 10 } else { limit.min(10) }
++    } else {
++        limit
++    };
+     if limit == 0 {
+         return;
+     }
+@@ -3457,8 +3502,14 @@ pub fn wire(ui: &AppWindow, store: Store, now: NaiveDateTime, live: bool) -> Sha
+     shell.on_close_app(with!(ui, st, |ui, s| {
+         // Buttons and back: the app is still full screen, take its picture now
+         // (the swipe took it when the finger went down)
++        // a slow read-back (Mali: about 100 ms) ate the start of the closing
++        // animation and Home looked like a cut: then the icon is drawn instead
+         if ui.global::<Shell>().get_close_drag() <= 0.0 {
+-            capture_app(&ui);
++            if SNAP_MS.with(|m| m.get()) > 40 {
++                ui.global::<Shell>().set_has_app_shot(false);
++            } else {
++                capture_app(&ui);
++            }
+         }
+         ui.global::<Shell>().set_app_open(false);
+         #[cfg(feature = "native")]
+diff --git a/shell/src/ctl_wl.rs b/shell/src/ctl_wl.rs
+index 64f9465..1bfe729 100644
+--- a/shell/src/ctl_wl.rs
++++ b/shell/src/ctl_wl.rs
+@@ -781,6 +781,11 @@ fn android_sleep_empty() {
+     let epoch = SLEEP_EPOCH.fetch_add(1, Ordering::Relaxed) + 1;
+     std::thread::spawn(move || {
+         std::thread::sleep(std::time::Duration::from_secs(180));
++        // with 2 GB and more its memory stays in RAM: unpacking it made the
++        // next app open slow
++        if crate::ctl_mem::total_mb() >= 2048 {
++            return;
++        }
+         if ANDROID_FROZEN.load(Ordering::Relaxed) && SLEEP_EPOCH.load(Ordering::Relaxed) == epoch {
+             let mb = crate::system::page_out_android();
+             eprintln!("android: asleep for 3 minutes, its memory ({mb} MB of mappings) sent to the compressed swap");
+@@ -1334,7 +1339,10 @@ pub fn hide(ui: &AppWindow) {
+         std::thread::spawn(move || {
+             // 8 s: back in time for a quick switch, out of the way of the
+             // app in front (it shared the 738 MB with a busy Android, 04/12)
+-            std::thread::sleep(std::time::Duration::from_secs(8));
++            // 2 GB and more: Android stays awake 10 minutes, apps switch and
++            // reopen at once (freezing after 8 s made every return slow, 12/12)
++            let wait = if crate::ctl_mem::total_mb() >= 2048 { 600 } else { 8 };
++            std::thread::sleep(std::time::Duration::from_secs(wait));
+             if !ANDROID_SHOWN.load(Ordering::Relaxed) && !android_pending() && android_session() && !ANDROID_FROZEN.load(Ordering::Relaxed) {
+                 // the apps stay (frozen with Android, back as they were) unless
+                 // graphics memory is short: then they stop and free it
+diff --git a/shell/src/wl.rs b/shell/src/wl.rs
+index dd7875b..dea15c1 100644
+--- a/shell/src/wl.rs
++++ b/shell/src/wl.rs
+@@ -296,6 +296,11 @@ struct State {
+     awaiting: Option<(u32, Instant, bool)>,
+     /// surfaces and places of the last scene, to see when it changed
+     last_layout: Vec<(u64, f32, f32, f32, f32)>,
++    /// Android's keyboard: a toplevel of its own (waydroid ...inputmethod...),
++    /// drawn and touched over the Android app at the bottom, never focused.
++    /// As a window of its own it was never shown: no keyboard in Android
++    /// apps (Tab Active2, 12/12)
++    ime: Option<ToplevelSurface>,
+ }
+ 
+ #[derive(Default)]
+@@ -428,8 +433,9 @@ impl CompositorHandler for State {
+             root = p;
+         }
+         let popup_parent = self.popups.iter().find(|(p, _)| p.wl_surface() == &root).map(|(_, id)| *id);
++        let ime_parent = if self.ime.as_ref().map(|i| i.wl_surface() == &root).unwrap_or(false) { self.shown } else { None };
+         for w in self.wins.iter_mut() {
+-            if w.top.wl_surface() == &root || popup_parent == Some(w.id) {
++            if w.top.wl_surface() == &root || popup_parent == Some(w.id) || ime_parent == Some(w.id) {
+                 w.dirty = true;
+                 self.output.enter(&root);
+             }
+@@ -499,6 +505,24 @@ impl XdgShellHandler for State {
+             s.data_map.get::<XdgToplevelSurfaceData>().and_then(|d| d.lock().ok().and_then(|d| d.app_id.clone()))
+         })
+         .unwrap_or_default();
++        if app_id.starts_with("waydroid.") && app_id.contains("inputmethod") {
++            if let Some(i) = self.wins.iter().position(|w| w.top == surface) {
++                let id = self.wins.remove(i).id;
++                (self.ui)(ToUi::Closed { id });
++            }
++            self.ime = Some(surface);
++            // the text field keeps the keyboard focus, not the keyboard window
++            if let Some(sid) = self.shown {
++                if let Some(w) = self.wins.iter_mut().find(|w| w.id == sid) {
++                    w.dirty = true;
++                    let s = w.top.wl_surface().clone();
++                    if let Some(k) = self.seat.get_keyboard() {
++                        k.set_focus(self, Some(s), SERIAL_COUNTER.next_serial());
++                    }
++                }
++            }
++            return;
++        }
+         if app_id == "org.cheipos.web" && web_lowres() {
+             with_states(surface.wl_surface(), |s| {
+                 smithay::wayland::compositor::send_surface_state(surface.wl_surface(), s, 1, Transform::Normal);
+@@ -506,6 +530,15 @@ impl XdgShellHandler for State {
+         }
+     }
+     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
++        if self.ime.as_ref() == Some(&surface) {
++            self.ime = None;
++            if let Some(sid) = self.shown {
++                if let Some(w) = self.wins.iter_mut().find(|w| w.id == sid) {
++                    w.dirty = true;
++                }
++            }
++            return;
++        }
+         // a dialog closed: the window under it is back
+         for w in self.wins.iter_mut() {
+             if let Some(j) = w.under.iter().position(|u| u == &surface) {
+@@ -944,6 +977,13 @@ impl State {
+                 roots.push((p.wl_surface().clone(), Point::from((g.loc.x - off.x, g.loc.y - off.y))));
+             }
+         }
++        if let Some(ime) = &self.ime {
++            if is_android_win(w) {
++                if let Some((_, ih)) = surface_size(ime.wl_surface()) {
++                    roots.push((ime.wl_surface().clone(), Point::from((0, (self.size.1 as f32 - ih).max(0.0) as i32))));
++                }
++            }
++        }
+         // surfaces in drawing order with their place
+         let mut list: Vec<(WlSurface, Point<i32, Logical>)> = Vec::new();
+         for (root, at) in &roots {
+@@ -1074,6 +1114,17 @@ impl State {
+     fn surface_at(&self, id: u32, x: f64, y: f64) -> Option<(WlSurface, Point<f64, Logical>)> {
+         let w = self.wins.iter().find(|w| w.id == id)?;
+         let off = geometry_offset(&w.top);
++        // Android's keyboard first: it lies over the app at the bottom
++        if let Some(ime) = &self.ime {
++            if is_android_win(w) {
++                if let Some((iw, ih)) = surface_size(ime.wl_surface()) {
++                    let iy = (self.size.1 as f32 - ih).max(0.0) as f64;
++                    if y >= iy && x < iw as f64 {
++                        return Some((ime.wl_surface().clone(), Point::from((0.0, iy))));
++                    }
++                }
++            }
++        }
+         // popups first (they are on top)
+         for (p, pid) in self.popups.iter().rev() {
+             if *pid != id {
+@@ -1104,7 +1155,7 @@ impl State {
+                                 while let Some(p) = get_parent(&root) {
+                                     root = p;
+                                 }
+-                                if k.current_focus().as_ref() != Some(&root) {
++                                if k.current_focus().as_ref() != Some(&root) && !self.ime.as_ref().map(|i| i.wl_surface() == &root).unwrap_or(false) {
+                                     k.set_focus(self, Some(root), SERIAL_COUNTER.next_serial());
+                                 }
+                             }
+@@ -1438,6 +1489,7 @@ pub fn start(ui: impl Fn(ToUi) + Send + 'static) -> Option<Handle> {
+                 popups: Vec::new(),
+                 next_id: 0,
+                 shown: None,
++                ime: None,
+                 size: (360, 612),
+                 ui: Box::new(ui),
+                 taken: taken2,
+@@ -1547,3 +1599,30 @@ mod tests {
+         assert_eq!(&dst[4..16], &[9u8; 12]);
+     }
+ }
++
++/// An Android app's window (Waydroid sets app_id waydroid.<package>)
++fn is_android_win(w: &Win) -> bool {
++    with_states(w.top.wl_surface(), |s| {
++        s.data_map.get::<XdgToplevelSurfaceData>().and_then(|d| d.lock().ok().and_then(|d| d.app_id.clone()))
++    })
++    .map(|a| a.starts_with("waydroid."))
++    .unwrap_or(false)
++}
++
++/// Size of a surface's current picture in logical points, if it has one
++fn surface_size(surf: &WlSurface) -> Option<(f32, f32)> {
++    with_states(surf, |st| {
++        if let Some(slot) = st.data_map.get::<Mutex<Option<SurfaceDma>>>() {
++            if let Some(d) = slot.lock().unwrap().as_ref() {
++                let size = d.dma.size();
++                return Some(surface_points(st, size.w, size.h, d.scale));
++            }
++        }
++        let px = st.data_map.get::<Mutex<SurfacePixels>>()?;
++        let px = px.lock().unwrap();
++        if px.w == 0 {
++            return None;
++        }
++        Some(surface_points(st, px.w, px.h, px.scale))
++    })
++}
+diff --git a/shell/ui/data.slint b/shell/ui/data.slint
+index 94a9214..d26e775 100644
+--- a/shell/ui/data.slint
++++ b/shell/ui/data.slint
+@@ -271,6 +271,9 @@ export global Shell {
+     in-out property <ScreenId> screen: ScreenId.lock;
+     // Power key: screen black (AMOLED pixels off) and touches ignored
+     in property <bool> screen-off: false;
++    // Lock / wake: black veil over everything, 1 just before the panel goes
++    // off, back to 0 (fading) when it comes on
++    in-out property <float> veil: 0;
+     // Charger plugged in: short full-screen animation
+     in property <bool> charge-anim: false;
+     in-out property <bool> controls-open: false;
+diff --git a/shell/ui/main.slint b/shell/ui/main.slint
+index 41d01a6..9ee506d 100644
+--- a/shell/ui/main.slint
++++ b/shell/ui/main.slint
+@@ -911,7 +911,7 @@ export component AppWindow inherits Window {
+     changed app-open-now => { kb-sink.focus(); }
+     changed app-now => { kb-sink.focus(); }
+     changed screen-now => { kb-sink.focus(); }
+-    changed off-now => { kb-sink.focus(); }
++    changed off-now => { kb-sink.focus(); if (!self.off-now) { Shell.veil = 0; } }
+     kb := Keyboard {
+         // the check key closes it for outside apps too (GTK keeps its field
+         // focused and never says so)
+@@ -1030,6 +1030,15 @@ export component AppWindow inherits Window {
+         TouchArea { }
+     }
+ 
++    // Lock: the picture fades to black before the panel goes off; wake: it
++    // comes out of black (the power key was a hard cut before)
++    property <float> lock-veil: Shell.veil;
++    animate lock-veil { duration: Shell.veil > 0.5 ? 220ms : 340ms; easing: Shell.veil > 0.5 ? ease-in : ease-out; }
++    if lock-veil > 0.003: Rectangle {
++        background: #000000.with-alpha(lock-veil);
++        TouchArea { }
++    }
++
+     // Screen off: everything black, swallows touches until the power key is pressed again
+     if Shell.screen-off: Rectangle {
+         background: black;
+-- 
+2.47.3
+

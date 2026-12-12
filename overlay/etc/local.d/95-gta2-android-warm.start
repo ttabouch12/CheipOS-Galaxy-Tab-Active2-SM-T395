@@ -1,0 +1,13 @@
+#!/bin/sh
+# Android ready at boot (Galaxy Tab Active2, 2.8 GB): the shell's own prewarm
+# needs the package list, which needs Android running, so it never started.
+# Start the Waydroid session once the shell's Wayland display is up.
+[ -e /var/lib/cheip/android-warm ] || exit 0
+(
+	U=cheip; R=/run/user/$(id -u $U)
+	for i in $(seq 1 60); do [ -S $R/wayland-1 ] && pidof cheip-shell >/dev/null && break; sleep 5; done
+	sleep 20
+	waydroid status 2>/dev/null | grep -q 'Session:.*RUNNING' && exit 0
+	su $U -c "XDG_RUNTIME_DIR=$R WAYLAND_DISPLAY=wayland-1 waydroid session start > $R/cheip-waydroid-session.log 2>&1"
+) &
+exit 0

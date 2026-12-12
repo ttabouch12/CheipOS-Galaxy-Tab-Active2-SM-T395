@@ -1,0 +1,206 @@
+From f5601ddad0143d25a5e68932ed4cbfab6b91c65e Mon Sep 17 00:00:00 2001
+From: gta2 <b@b>
+Date: Sat, 12 Dec 2026 14:33:11 +0000
+Subject: [PATCH 6/9] shade: smooth expand; auto-brightness: smoothed lux, fine
+ ramp; battery: 80% charge limit toggle
+
+- quick tiles: labels always alive with a fixed width, faded by colour;
+  extra tiles and slider uncovered by a clip, not opacity layers; tile
+  radius follows the expand instead of a spring
+- adaptive brightness: lux averaged, 45 steps at 33 ms
+- Settings > Battery > Limit charging to 80% (pref charge_limit, read by
+  the system's gta2-chargelimit service)
+---
+ shell/src/controller.rs |  1 +
+ shell/src/ctl_bright.rs | 20 +++++++++++++++-----
+ shell/ui/data.slint     |  2 ++
+ shell/ui/screens.slint  | 39 ++++++++++++++++++++++++++-------------
+ shell/ui/settings.slint |  7 +++++++
+ 5 files changed, 51 insertions(+), 18 deletions(-)
+
+diff --git a/shell/src/controller.rs b/shell/src/controller.rs
+index e201fcc..af93910 100644
+--- a/shell/src/controller.rs
++++ b/shell/src/controller.rs
+@@ -2718,6 +2718,7 @@ fn set_pref_ui(ui: &AppWindow, k: &str, v: i32) {
+         "notif_tone" => s.set_notif_tone(v),
+         "snd_charge" => s.set_snd_charge(v != 0),
+         "snd_lowbat" => s.set_snd_lowbat(v != 0),
++        "charge_limit" => s.set_charge_limit(v != 0),
+         "snd_lock" => s.set_snd_lock(v != 0),
+         "kbd_vibrate" => s.set_kbd_vibrate(v != 0),
+         "touchvib" => s.set_touch_vib(v != 0),
+diff --git a/shell/src/ctl_bright.rs b/shell/src/ctl_bright.rs
+index deca841..fcef824 100644
+--- a/shell/src/ctl_bright.rs
++++ b/shell/src/ctl_bright.rs
+@@ -11,6 +11,8 @@ thread_local! {
+     static RAMP: std::cell::RefCell<Option<slint::Timer>> = const { std::cell::RefCell::new(None) };
+     static SETTING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+     static QUICK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
++    // smoothed lux: a hand passing or a flicker must not move the screen
++    static LUX_AVG: std::cell::Cell<f32> = const { std::cell::Cell::new(-1.0) };
+ }
+ 
+ fn iio_dir() -> Option<std::path::PathBuf> {
+@@ -26,7 +28,14 @@ fn lux() -> Option<f32> {
+ 
+ /// 0..1 from the light (lux) or the clock
+ fn curve() -> f32 {
+-    if let Some(l) = lux() {
++    if let Some(raw) = lux() {
++        let l = LUX_AVG.with(|a| {
++            let p = a.get();
++            // quick toggles start from the reading itself
++            let v = if p < 0.0 || QUICK.with(|q| q.get()) { raw } else { p + (raw - p) * 0.35 };
++            a.set(v);
++            v
++        });
+         return ((l + 1.0).log10() / 4.0).clamp(0.12, 1.0);
+     }
+     use chrono::Timelike;
+@@ -71,14 +80,15 @@ fn adjust() {
+     }
+     let target = (curve() + bias()).clamp(0.08, 1.0);
+     let from = ui.global::<Sys>().get_brightness();
+-    if (target - from).abs() < 0.02 {
++    if (target - from).abs() < 0.03 {
+         return;
+     }
+-    // quick when switched on (the slider follows at once), slow afterwards
+-    let steps = if QUICK.with(|q| q.replace(false)) { 8 } else { 20 };
++    // quick when switched on (the slider follows at once), slow afterwards;
++    // many small steps: the backlight has 225 levels, 20 steps showed as jumps
++    let steps = if QUICK.with(|q| q.replace(false)) { 10 } else { 45 };
+     let i = std::rc::Rc::new(std::cell::Cell::new(0));
+     let t = slint::Timer::default();
+-    t.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(if steps == 8 { 25 } else { 60 }), move || {
++    t.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(if steps == 10 { 20 } else { 33 }), move || {
+         let Some(ui) = ui_handle() else { return };
+         let n = i.get() + 1;
+         i.set(n);
+diff --git a/shell/ui/data.slint b/shell/ui/data.slint
+index 16341ca..94a9214 100644
+--- a/shell/ui/data.slint
++++ b/shell/ui/data.slint
+@@ -81,6 +81,8 @@ export global Sys {
+     callback preview-alarm(int);
+     in-out property <bool> snd-charge: true;
+     in-out property <bool> snd-lowbat: true;
++    // stop charging at 80% (battery life), else charge to 100%
++    in-out property <bool> charge-limit: false;
+     in-out property <bool> snd-lock: true;
+     in-out property <bool> kbd-vibrate: false;
+     in-out property <bool> boost: false;
+diff --git a/shell/ui/screens.slint b/shell/ui/screens.slint
+index 4c35844..43f2dec 100644
+--- a/shell/ui/screens.slint
++++ b/shell/ui/screens.slint
+@@ -1982,6 +1982,9 @@ component QsTile inherits Rectangle {
+     in property <string> label;
+     in property <bool> on;
+     in property <float> wide: 0;
++    // label width with the tile open: fixed, so the text is laid out once,
++    // not on every frame of the expand
++    in property <length> label-w: 120px;
+     callback clicked();
+     callback long-pressed();
+     property <bool> lp-fired: false;
+@@ -1989,10 +1992,11 @@ component QsTile inherits Rectangle {
+         interval: 500ms; running: ta.pressed && !root.lp-fired;
+         triggered => { root.lp-fired = true; root.long-pressed(); }
+     }
+-    border-radius: ta.pressed ? 18px : (root.on && root.wide < 0.5 ? 20px : self.height / 2);
++    // follows the expand continuously: a spring here made the tiles wobble
++    // into blobs while they moved
++    border-radius: ta.pressed ? 18px : (root.on ? 20px + (self.height / 2 - 20px) * root.wide : self.height / 2);
+     background: root.on ? Theme.primary : Theme.container-high;
+     animate background { duration: 240ms; }
+-    animate border-radius { duration: 360ms; easing: spring(0.3); }
+     accessible-role: button;
+     accessible-label: root.label;
+     property <length> ic: min(44px, root.height - 12px);
+@@ -2003,11 +2007,17 @@ component QsTile inherits Rectangle {
+         background: (root.on ? Theme.on-primary.with-alpha(0.12) : Theme.container-highest).with-alpha(root.wide);
+         Icon { d: root.glyph; tint: root.on ? Theme.on-primary : Theme.on-surface-variant; size: 24px; }
+     }
+-    if root.wide > 0.05: VerticalLayout {
+-        x: root.ic + 16px; width: max(0px, parent.width - root.ic - 22px); alignment: center; spacing: 1px;
+-        opacity: max(0, (root.wide - 0.4) / 0.6);
+-        Text { text: root.label; color: root.on ? Theme.on-primary : Theme.on-surface; font-family: Theme.body; font-size: 14px; font-weight: 600; overflow: elide; }
+-        Text { text: root.on ? @tr("On") : @tr("Off"); color: root.on ? Theme.on-primary.with-alpha(0.8) : Theme.on-surface-variant; font-family: Theme.body; font-size: 13px; overflow: elide; }
++    // always there (created once), faded through the text colour: an
++    // opacity on the layout cost one offscreen layer per tile per frame
++    property <float> la: max(0, min(1, (root.wide - 0.4) / 0.6));
++    Rectangle {
++        x: root.ic + 16px; width: max(0px, parent.width - root.ic - 22px); clip: true;
++        visible: root.la > 0.01;
++        VerticalLayout {
++            x: 0; width: root.label-w; alignment: center; spacing: 1px;
++            Text { text: root.label; color: (root.on ? Theme.on-primary : Theme.on-surface).with-alpha(root.la); font-family: Theme.body; font-size: 14px; font-weight: 600; overflow: elide; }
++            Text { text: root.on ? @tr("On") : @tr("Off"); color: (root.on ? Theme.on-primary.with-alpha(0.8) : Theme.on-surface-variant).with-alpha(root.la * 0.85); font-family: Theme.body; font-size: 13px; overflow: elide; }
++        }
+     }
+     ta := TouchArea {
+         clicked => { if (!root.lp-fired) { root.clicked(); } root.lp-fired = false; }
+@@ -2203,6 +2213,10 @@ export component ControlsPanel inherits Rectangle {
+             root.e = root.e0;
+         }
+ 
++        // tiles past the first row and the slider are uncovered by this clip
++        // as the panel grows (a scissor), not faded (a layer each)
++        Rectangle {
++        x: 0; y: 0; width: root.cw; height: max(0px, root.list-y - 20px); clip: true;
+         for t[i] in Sys.toggles: Rectangle {
+             property <bool> big: i < root.nbig;
+             property <int> j: i - root.nbig;
+@@ -2212,23 +2226,22 @@ export component ControlsPanel inherits Rectangle {
+             property <length> fw: self.big ? root.big-w : root.small-w;
+             // place in the single row (the first four; the others wait under it)
+             property <length> cx: root.pad + mod(i, 4) * (root.small-w + root.gap);
+-            property <length> cy: i < 4 ? root.ty : root.ty + root.th * 0.6;
++            property <length> cy: i < 4 ? root.ty : root.small-bottom;
+             x: self.cx + (self.fx - self.cx) * root.ee;
+             y: self.cy + (self.fy - self.cy) * root.ee;
+             width: root.small-w + (self.fw - root.small-w) * root.ee;
+             height: root.th;
+-            opacity: i < 4 ? 1 : max(0, min(1, (root.ee - 0.35) / 0.65));
+-            visible: self.opacity > 0.01;
+-            QsTile { width: parent.width; height: root.th; glyph: t.glyph; label: t.label; on: t.on; wide: parent.big ? root.ee : 0; clicked => { Sys.toggle(t.id); } long-pressed => { Shell.controls-open = false; Settings.open-page((t.id == "wifi" || t.id == "data" || t.id == "airplane" || t.id == "hotspot") ? "network" : t.id == "bt" ? "devices" : t.id == "eco" ? "battery" : t.id == "dnd" ? "notifications" : t.id == "loc" ? "location" : (t.id == "rotate" || t.id == "dark" || t.id == "night" || t.id == "nightlight") ? "display" : ""); Shell.open-app("settings", root.width / 2, 200px, 44px); } }
++            visible: i < 4 || root.ee > 0.01;
++            QsTile { width: parent.width; height: root.th; glyph: t.glyph; label: t.label; on: t.on; wide: parent.big ? root.ee : 0; label-w: root.big-w - min(44px, root.th - 12px) - 22px; clicked => { Sys.toggle(t.id); } long-pressed => { Shell.controls-open = false; Settings.open-page((t.id == "wifi" || t.id == "data" || t.id == "airplane" || t.id == "hotspot") ? "network" : t.id == "bt" ? "devices" : t.id == "eco" ? "battery" : t.id == "dnd" ? "notifications" : t.id == "loc" ? "location" : (t.id == "rotate" || t.id == "dark" || t.id == "night" || t.id == "nightlight") ? "display" : ""); Shell.open-app("settings", root.width / 2, 200px, 44px); } }
+         }
+ 
+         Slider {
+             x: root.pad; y: root.sl-y - (1 - root.ee) * 40px; width: root.cw - 2 * root.pad; track: root.short ? 40px : 52px;
+-            opacity: max(0, min(1, (root.ee - 0.5) / 0.5));
+-            visible: self.opacity > 0.01;
++            visible: root.ee > 0.01;
+             icon: Icons.brightness; value <=> Sys.brightness;
+             changed(v) => { Sys.brightness = v; Sys.brightness-changed(v); }
+         }
++        }
+         // the handle under the tiles: pull it (or the tiles) to open them all
+         if !root.land: Rectangle {
+             x: (root.cw - 48px) / 2; y: root.list-y - 16px; width: 48px; height: 4px; border-radius: 2px;
+diff --git a/shell/ui/settings.slint b/shell/ui/settings.slint
+index e04e2ae..8793c35 100644
+--- a/shell/ui/settings.slint
++++ b/shell/ui/settings.slint
+@@ -652,6 +652,13 @@ export component SettingsApp inherits Rectangle {
+                 changed(v) => { Sys.pref("saver_auto", round(v * 10) * 5); }
+             }
+         }
++        Header { text: @tr("   Charging"); }
++        // the system (gta2-chargelimit) reads the pref and pauses the charger
++        SwitchItem {
++            first: true; last: true; label: @tr("Limit charging to 80%");
++            detail: Sys.charge-limit ? @tr("Stops at 80%, resumes under 75%. Longer battery life") : @tr("Charges to 100%");
++            on: Sys.charge-limit; toggled(v) => { Sys.pref("charge_limit", v ? 1 : 0); }
++        }
+         Header { text: @tr("   Alerts"); }
+         GroupItem {
+             first: true; last: true; height: 112px;
+-- 
+2.47.3
+

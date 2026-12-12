@@ -1,0 +1,3 @@
+
+# UI frames start on a fast CPU clock (schedutil floor while the shell runs)
+rc_cgroup_settings="cpu.uclamp.min 60"

@@ -1,0 +1,13 @@
+#!/sbin/openrc-run
+# cgroup2 was found unmounted after boot (cgroups service "started" but
+# /sys/fs/cgroup empty): Waydroid's LXC failed and cheip-shell's
+# cpu.uclamp.min never applied. Mount it if missing, before the shell.
+description="Ensure cgroup2 is mounted"
+depend() { after cgroups; before cheip-shell waydroid-container; }
+start() {
+	ebegin "Checking cgroup2"
+	grep -q ' /sys/fs/cgroup cgroup2 ' /proc/mounts ||
+		mount -t cgroup2 -o nsdelegate cgroup2 /sys/fs/cgroup
+	echo "+cpu +cpuset +io +memory +pids" > /sys/fs/cgroup/cgroup.subtree_control 2>/dev/null
+	eend 0
+}

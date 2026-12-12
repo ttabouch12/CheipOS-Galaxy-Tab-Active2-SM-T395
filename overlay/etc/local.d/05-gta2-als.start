@@ -1,0 +1,6 @@
+#!/bin/sh
+# TMD3725 ambient light on i2c7 (bus 5) until the DTB carries light-sensor@39
+grep -q tmd3725 /sys/bus/i2c/devices/5-0039/name 2>/dev/null || {
+	modprobe tmd3725
+	echo tmd3725 0x39 > /sys/bus/i2c/devices/i2c-5/new_device
+}

@@ -1,0 +1,59 @@
+From 218f6b249900b9e7e285e4eddf9de7e04e74abac Mon Sep 17 00:00:00 2001
+From: gta2 <b@b>
+Date: Sat, 12 Dec 2026 13:37:02 +0000
+Subject: [PATCH 5/9] bluetooth: cap btctl at 6 s, one list refresh at a time
+
+A stalled BlueZ made the scan's 3 s refresh stack bluetoothctl calls
+until dbus-daemon burned ~30% of a core and the UI stuttered.
+---
+ shell/src/ctl_settings.rs | 7 +++++++
+ shell/src/system.rs       | 8 +++++---
+ 2 files changed, 12 insertions(+), 3 deletions(-)
+
+diff --git a/shell/src/ctl_settings.rs b/shell/src/ctl_settings.rs
+index bd5d68d..70ad614 100644
+--- a/shell/src/ctl_settings.rs
++++ b/shell/src/ctl_settings.rs
+@@ -88,10 +88,17 @@ fn bt_scan(ui: &AppWindow) {
+ /// Runs a Bluetooth job off the UI thread, then reloads the device list and
+ /// the page; `msg` is shown as a toast when the job returns one
+ fn bt_job(ui: &AppWindow, job: impl FnOnce() -> Option<String> + Send + 'static) {
++    // one list refresh at a time: the scan's 3 s tick must not stack them
++    static REFRESHING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
++    use std::sync::atomic::Ordering::SeqCst;
+     let weak = ui.as_weak();
+     std::thread::spawn(move || {
+         let msg = job();
++        if msg.is_none() && REFRESHING.swap(true, SeqCst) {
++            return;
++        }
+         let devs = sys::bt_devices();
++        REFRESHING.store(false, SeqCst);
+         let _ = slint::invoke_from_event_loop(move || {
+             BT.with(|b| *b.borrow_mut() = devs);
+             let Some(ui) = weak.upgrade() else { return };
+diff --git a/shell/src/system.rs b/shell/src/system.rs
+index dc13540..5945a46 100644
+--- a/shell/src/system.rs
++++ b/shell/src/system.rs
+@@ -1481,12 +1481,14 @@ pub struct BtDev {
+ fn btctl(args: &[&str]) -> String {
+     // through the helper (root): as the user, scan and pair were refused by
+     // BlueZ and the device list stayed empty
+-    let mut full = vec!["-n", "/usr/libexec/cheip/cheip-helper", "btctl"];
++    // capped at 6 s: a stalled BlueZ used to pile up calls (3 s list
++    // refresh) until dbus-daemon burned a third of a core
++    let mut full = vec!["6", "doas", "-n", "/usr/libexec/cheip/cheip-helper", "btctl"];
+     full.extend_from_slice(args);
+-    let out = Command::new("doas").args(&full).output();
++    let out = Command::new("timeout").args(&full).output();
+     match out {
+         Ok(o) if o.status.success() || !o.stdout.is_empty() => String::from_utf8_lossy(&o.stdout).to_string(),
+-        _ => Command::new("bluetoothctl").args(args).output().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default(),
++        _ => Command::new("timeout").arg("6").arg("bluetoothctl").args(args).output().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default(),
+     }
+ }
+ 
+-- 
+2.47.3
+

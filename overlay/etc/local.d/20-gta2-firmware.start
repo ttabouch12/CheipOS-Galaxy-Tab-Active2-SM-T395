@@ -1,0 +1,25 @@
+#!/bin/sh
+# First boot: take the board-specific blobs from the stock system partition
+# (read-only mount), as the ztOS firmware notes describe
+F=/lib/firmware
+B=$F/ath10k/QCA9377/hw1.0/board.bin
+need=0; [ -e $B ] || need=1; ls $F/s5p-mfc-v10.fw >/dev/null 2>&1 || need=1
+[ $need = 0 ] && exit 0
+S=/run/stock; mkdir -p $S
+for p in /dev/disk/by-partlabel/SYSTEM /dev/disk/by-partlabel/system /dev/disk/by-partlabel/VENDOR /dev/disk/by-partlabel/vendor; do
+  [ -b "$p" ] && mount -o ro "$p" $S 2>/dev/null && break
+done
+if mountpoint -q $S; then
+  w=$(find $S -maxdepth 6 -name bdwlan30.bin 2>/dev/null | head -1)
+  [ -n "$w" ] && [ ! -e $B ] && mkdir -p ${B%/*} && cp "$w" $B && logger "gta2: wifi board data from $w"
+  m=$(find $S -maxdepth 6 \( -iname 'mfc_fw*.bin' -o -iname 's5p-mfc*.fw' \) 2>/dev/null | head -1)
+  [ -n "$m" ] && [ ! -e $F/s5p-mfc-v10.fw ] && cp "$m" $F/s5p-mfc-v10.fw && logger "gta2: MFC firmware from $m"
+  umount $S
+fi
+# WiFi probed before the rootfs had its board file: probe it again
+for d in /sys/bus/sdio/devices/*; do
+  [ "$(cat $d/vendor 2>/dev/null)" = 0x0271 ] || continue
+  n=${d##*/}; D=/sys/bus/sdio/drivers/ath10k_sdio
+  [ -e $D/$n ] && echo $n > $D/unbind 2>/dev/null; echo $n > $D/bind 2>/dev/null
+done
+exit 0

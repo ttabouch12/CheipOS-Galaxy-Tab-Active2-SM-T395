@@ -1,0 +1,5 @@
+#!/bin/sh
+# Failsafe: the initramfs counts boots in /userdata/gta2srv/ml/tries and
+# goes to TWRP after 2 failed ones. Mark this boot good only after 60 s up.
+( sleep 60; [ -d /userdata/gta2srv/ml ] && echo 0 > /userdata/gta2srv/ml/tries && sync ) &
+exit 0

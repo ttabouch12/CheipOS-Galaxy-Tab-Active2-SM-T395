@@ -1,0 +1,125 @@
+From 8cb47179dac3c4c6a275d754fe0211b3b561e9ee Mon Sep 17 00:00:00 2001
+From: gta2 <b@b>
+Date: Sat, 12 Dec 2026 14:33:11 +0000
+Subject: [PATCH 39/43] iio: tmd3725: never sleep in read (gain switch applies
+ next cycle)
+
+---
+ drivers/iio/light/tmd3725.c | 44 ++++++++++++++++++-------------------
+ drivers/leds/Kconfig        |  7 ++++++
+ drivers/leds/Makefile       |  1 +
+ drivers/mfd/sm5705.c        |  1 +
+ 4 files changed, 30 insertions(+), 23 deletions(-)
+
+diff --git a/drivers/iio/light/tmd3725.c b/drivers/iio/light/tmd3725.c
+index 471dd442b..ed7275418 100644
+--- a/drivers/iio/light/tmd3725.c
++++ b/drivers/iio/light/tmd3725.c
+@@ -7,7 +7,6 @@
+  * Galaxy Tab Active2 (SM-T395).
+  */
+ #include <linux/bits.h>
+-#include <linux/delay.h>
+ #include <linux/i2c.h>
+ #include <linux/iio/iio.h>
+ #include <linux/module.h>
+@@ -99,33 +98,32 @@ static int tmd3725_init_chip(struct tmd3725 *d)
+ 	return ret;
+ }
+ 
+-/* one gain switch at most, then wait one integration cycle */
++/*
++ * Never sleeps (callers poll from a UI thread): the lux comes from the
++ * current reading, and a gain change only applies to the next cycle.
++ */
+ static int tmd3725_read_lux(struct tmd3725 *d, int *lux)
+ {
+ 	struct i2c_client *c = d->client;
+-	int cl, r, g, b, gain, tries;
++	int cl, r, g, b, gain;
++	u8 next;
+ 	s64 v;
+ 
+-	for (tries = 0; tries < 2; tries++) {
+-		cl = i2c_smbus_read_word_data(c, TMD3725_CDATA);
+-		r = i2c_smbus_read_word_data(c, TMD3725_RDATA);
+-		g = i2c_smbus_read_word_data(c, TMD3725_GDATA);
+-		b = i2c_smbus_read_word_data(c, TMD3725_BDATA);
+-		if (cl < 0 || r < 0 || g < 0 || b < 0)
+-			return -EIO;
+-
+-		gain = d->gain == TMD3725_GAIN_16X ? 16 : 1;
+-		if (gain == 1 && cl < LIMIT_GAIN_1_CLEAR)
+-			d->gain = TMD3725_GAIN_16X;
+-		else if (gain == 16 && cl > LIMIT_GAIN_16_CLEAR)
+-			d->gain = TMD3725_GAIN_1X;
+-		else
+-			break;
+-		if (i2c_smbus_write_byte_data(c, TMD3725_CFG1, d->gain))
+-			return -EIO;
+-		/* the next full cycle runs with the new gain */
+-		msleep(2 * 51);
+-	}
++	cl = i2c_smbus_read_word_data(c, TMD3725_CDATA);
++	r = i2c_smbus_read_word_data(c, TMD3725_RDATA);
++	g = i2c_smbus_read_word_data(c, TMD3725_GDATA);
++	b = i2c_smbus_read_word_data(c, TMD3725_BDATA);
++	if (cl < 0 || r < 0 || g < 0 || b < 0)
++		return -EIO;
++
++	gain = d->gain == TMD3725_GAIN_16X ? 16 : 1;
++	next = d->gain;
++	if (gain == 1 && cl < LIMIT_GAIN_1_CLEAR)
++		next = TMD3725_GAIN_16X;
++	else if (gain == 16 && cl > LIMIT_GAIN_16_CLEAR)
++		next = TMD3725_GAIN_1X;
++	if (next != d->gain && !i2c_smbus_write_byte_data(c, TMD3725_CFG1, next))
++		d->gain = next;
+ 
+ 	if (gain == 1 && cl >= LIMIT_MAX_CLEAR) {
+ 		*lux = MAX_LUX;
+diff --git a/drivers/leds/Kconfig b/drivers/leds/Kconfig
+index 06e6291be..4d954305d 100644
+--- a/drivers/leds/Kconfig
++++ b/drivers/leds/Kconfig
+@@ -390,6 +390,13 @@ config LEDS_PCA9532_GPIO
+ 	  To use a pin as gpio pca9532_type in pca9532_platform data needs to
+ 	  set to PCA9532_TYPE_GPIO.
+ 
++config LEDS_SM5705_TORCH
++	tristate "Torch (movie mode) of the Silicon Mitus SM5705"
++	depends on MFD_SM5705 || COMPILE_TEST
++	depends on LEDS_CLASS
++	help
++	  The torch LED of the SM5705 flash driver (Samsung Galaxy Tab Active2).
++
+ config LEDS_GPIO
+ 	tristate "LED Support for GPIO connected LEDs"
+ 	depends on LEDS_CLASS
+diff --git a/drivers/leds/Makefile b/drivers/leds/Makefile
+index 9a0333ec1..7f339641d 100644
+--- a/drivers/leds/Makefile
++++ b/drivers/leds/Makefile
+@@ -30,6 +30,7 @@ obj-$(CONFIG_LEDS_CPCAP)		+= leds-cpcap.o
+ obj-$(CONFIG_LEDS_CROS_EC)		+= leds-cros_ec.o
+ obj-$(CONFIG_LEDS_DA903X)		+= leds-da903x.o
+ obj-$(CONFIG_LEDS_DA9052)		+= leds-da9052.o
++obj-$(CONFIG_LEDS_SM5705_TORCH)		+= leds-sm5705-torch.o
+ obj-$(CONFIG_LEDS_GPIO)			+= leds-gpio.o
+ obj-$(CONFIG_LEDS_GPIO_REGISTER)	+= leds-gpio-register.o
+ obj-$(CONFIG_LEDS_HP6XX)		+= leds-hp6xx.o
+diff --git a/drivers/mfd/sm5705.c b/drivers/mfd/sm5705.c
+index 01b218f3a..37a487526 100644
+--- a/drivers/mfd/sm5705.c
++++ b/drivers/mfd/sm5705.c
+@@ -99,6 +99,7 @@ static const struct resource sm5705_charger_resources[] = {
+ };
+ 
+ static const struct mfd_cell sm5705_cells[] = {
++	{ .name = "sm5705-torch", },
+ 	{
+ 		.name		= "sm5705-charger",
+ 		.of_compatible	= "siliconmitus,sm5705-charger",
+-- 
+2.47.3
+

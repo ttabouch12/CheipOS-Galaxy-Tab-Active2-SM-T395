@@ -1,0 +1,21 @@
+#!/bin/sh
+# Charge limit for the SM5705: with Settings > Battery > "Limit charging to
+# 80%" on, the charger is paused (charge_behaviour inhibit-charge) at 80% and
+# resumes under 75%. Off: always auto (charge to 100%).
+DATA=/home/cheip/.local/share/cheip/data.json
+CHG=/sys/class/power_supply/sm5705-charger/charge_behaviour
+CAP=/sys/class/power_supply/sm5705-fuelgauge/capacity
+HI=80; LO=75
+while :; do
+	on=$(grep -oE '"charge_limit": *"?[0-9]+' "$DATA" 2>/dev/null | grep -oE '[0-9]+$')
+	cap=$(cat $CAP 2>/dev/null)
+	cur=$(grep -o '\[[a-z-]*\]' $CHG | tr -d '[]')
+	want=auto
+	if [ "$on" = 1 ] && [ -n "$cap" ]; then
+		if [ "$cap" -ge $HI ]; then want=inhibit-charge
+		elif [ "$cap" -gt $LO ] && [ "$cur" = inhibit-charge ]; then want=inhibit-charge
+		fi
+	fi
+	[ "$cur" != "$want" ] && echo $want > $CHG
+	sleep 30
+done

@@ -1,0 +1,198 @@
+From 9e07f8199664665463cee22ae0b4ce9253b9d330 Mon Sep 17 00:00:00 2001
+From: gta2 <b@b>
+Date: Sat, 12 Dec 2026 19:28:24 +0000
+Subject: [PATCH 43/43] arm64: dts: gtactive2lte: audio (I2S0, ADMA, s1402x
+ mixer, COD3026X, simple-audio-card) - WIP: ADMA hangs the bus
+
+---
+ .../exynos/exynos7870-gtactive2lte-safe5g.dts | 84 +++++++++++++++++++
+ .../dts/exynos/exynos7870-gtactive2lte.dts    | 84 +++++++++++++++++++
+ 2 files changed, 168 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/exynos/exynos7870-gtactive2lte-safe5g.dts b/arch/arm64/boot/dts/exynos/exynos7870-gtactive2lte-safe5g.dts
+index bc5db3825..56ead494f 100644
+--- a/arch/arm64/boot/dts/exynos/exynos7870-gtactive2lte-safe5g.dts
++++ b/arch/arm64/boot/dts/exynos/exynos7870-gtactive2lte-safe5g.dts
+@@ -1153,3 +1153,87 @@ magnetometer@c {
+ 		vid-supply = <&sensor_vdd>;
+ 	};
+ };
++
++/* ---- Audio: AP I2S0 -> audio mixer (s1402x) -> COD3026X codec ----
++ * From the vendor 3.18 DT (exynos7870.dtsi, exynos7870-gtactive2_common.dtsi):
++ * i2s@148A0000, adma@14890000, s1402x@14880000 (reg-alive <0x10480080 0 0>,
++ * bck-mcko-mode), codec cod3026x@04 on the PMIC's hsi2c0.
++ */
++&{/soc@0} {
++	adma: dma-controller@14890000 {
++		compatible = "arm,pl330", "arm,primecell";
++		arm,primecell-periphid = <0x00041330>;
++		reg = <0x14890000 0x1000>;
++		interrupts = <GIC_SPI 73 IRQ_TYPE_LEVEL_HIGH>;
++		clocks = <&cmu_dispaud CLK_GOUT_DISPAUD_APB_AUD_AMP>;
++		clock-names = "apb_pclk";
++		#dma-cells = <1>;
++	};
++
++	audmixer: audio-mixer@14880000 {
++		compatible = "samsung,exynos7870-audmixer";
++		reg = <0x14880000 0x200>;
++		clocks = <&cmu_dispaud CLK_GOUT_DISPAUD_MIXER_AUD_SYSCLK>,
++			 <&cmu_dispaud CLK_GOUT_DISPAUD_APB_AUD>;
++		clock-names = "dout", "aclk";
++		samsung,bck-mcko-mode;
++		#sound-dai-cells = <0>;
++	};
++
++	i2s0: i2s@148a0000 {
++		compatible = "samsung,exynos7-i2s";
++		reg = <0x148a0000 0x100>;
++		interrupts = <GIC_SPI 69 IRQ_TYPE_LEVEL_HIGH>;
++		dmas = <&adma 0>, <&adma 2>, <&adma 1>;
++		dma-names = "tx", "rx", "tx-sec";
++		clocks = <&cmu_dispaud CLK_GOUT_DISPAUD_APB_AUD>,
++			 <&cmu_dispaud CLK_GOUT_DISPAUD_MI2S_AUD_I2SCODCLKI>,
++			 <&cmu_dispaud CLK_GOUT_DISPAUD_MI2S_AUD_I2SCODCLKI>;
++		clock-names = "iis", "i2s_opclk0", "i2s_opclk1";
++		#clock-cells = <1>;
++		#sound-dai-cells = <1>;
++		pinctrl-names = "default";
++		pinctrl-0 = <&i2s_pmic_bus>;
++	};
++};
++
++&pinctrl_dispaud {
++	i2s_pmic_bus: i2s-pmic-bus-pins {
++		samsung,pins = "gpz1-0", "gpz1-2", "gpz1-3", "gpz1-4";
++		samsung,pin-function = <2>;
++		samsung,pin-pud = <3>;
++		samsung,pin-drv = <5>;
++	};
++};
++
++&hsi2c0 {
++	codec: audio-codec@4 {
++		compatible = "samsung,cod3026x";
++		reg = <0x04>;
++		#sound-dai-cells = <0>;
++	};
++};
++
++/ {
++	sound {
++		compatible = "simple-audio-card";
++		simple-audio-card,name = "GalaxyTabActive2";
++		simple-audio-card,format = "i2s";
++		simple-audio-card,bitclock-master = <&snd_cpu>;
++		simple-audio-card,frame-master = <&snd_cpu>;
++		simple-audio-card,aux-devs = <&audmixer>;
++		simple-audio-card,widgets = "Speaker", "Speaker",
++					    "Speaker", "Earpiece",
++					    "Headphone", "Headphones";
++		simple-audio-card,routing = "Speaker", "SPKOUT",
++					    "Earpiece", "EPOUT",
++					    "Headphones", "HPOUTL",
++					    "Headphones", "HPOUTR";
++		snd_cpu: simple-audio-card,cpu {
++			sound-dai = <&i2s0 0>;
++		};
++		simple-audio-card,codec {
++			sound-dai = <&codec>;
++		};
++	};
++};
+diff --git a/arch/arm64/boot/dts/exynos/exynos7870-gtactive2lte.dts b/arch/arm64/boot/dts/exynos/exynos7870-gtactive2lte.dts
+index 350a9ace1..23437c3b1 100644
+--- a/arch/arm64/boot/dts/exynos/exynos7870-gtactive2lte.dts
++++ b/arch/arm64/boot/dts/exynos/exynos7870-gtactive2lte.dts
+@@ -1142,3 +1142,87 @@ magnetometer@c {
+ 		vid-supply = <&sensor_vdd>;
+ 	};
+ };
++
++/* ---- Audio: AP I2S0 -> audio mixer (s1402x) -> COD3026X codec ----
++ * From the vendor 3.18 DT (exynos7870.dtsi, exynos7870-gtactive2_common.dtsi):
++ * i2s@148A0000, adma@14890000, s1402x@14880000 (reg-alive <0x10480080 0 0>,
++ * bck-mcko-mode), codec cod3026x@04 on the PMIC's hsi2c0.
++ */
++&{/soc@0} {
++	adma: dma-controller@14890000 {
++		compatible = "arm,pl330", "arm,primecell";
++		arm,primecell-periphid = <0x00041330>;
++		reg = <0x14890000 0x1000>;
++		interrupts = <GIC_SPI 73 IRQ_TYPE_LEVEL_HIGH>;
++		clocks = <&cmu_dispaud CLK_GOUT_DISPAUD_APB_AUD_AMP>;
++		clock-names = "apb_pclk";
++		#dma-cells = <1>;
++	};
++
++	audmixer: audio-mixer@14880000 {
++		compatible = "samsung,exynos7870-audmixer";
++		reg = <0x14880000 0x200>;
++		clocks = <&cmu_dispaud CLK_GOUT_DISPAUD_MIXER_AUD_SYSCLK>,
++			 <&cmu_dispaud CLK_GOUT_DISPAUD_APB_AUD>;
++		clock-names = "dout", "aclk";
++		samsung,bck-mcko-mode;
++		#sound-dai-cells = <0>;
++	};
++
++	i2s0: i2s@148a0000 {
++		compatible = "samsung,exynos7-i2s";
++		reg = <0x148a0000 0x100>;
++		interrupts = <GIC_SPI 69 IRQ_TYPE_LEVEL_HIGH>;
++		dmas = <&adma 0>, <&adma 2>, <&adma 1>;
++		dma-names = "tx", "rx", "tx-sec";
++		clocks = <&cmu_dispaud CLK_GOUT_DISPAUD_APB_AUD>,
++			 <&cmu_dispaud CLK_GOUT_DISPAUD_MI2S_AUD_I2SCODCLKI>,
++			 <&cmu_dispaud CLK_GOUT_DISPAUD_MI2S_AUD_I2SCODCLKI>;
++		clock-names = "iis", "i2s_opclk0", "i2s_opclk1";
++		#clock-cells = <1>;
++		#sound-dai-cells = <1>;
++		pinctrl-names = "default";
++		pinctrl-0 = <&i2s_pmic_bus>;
++	};
++};
++
++&pinctrl_dispaud {
++	i2s_pmic_bus: i2s-pmic-bus-pins {
++		samsung,pins = "gpz1-0", "gpz1-2", "gpz1-3", "gpz1-4";
++		samsung,pin-function = <2>;
++		samsung,pin-pud = <3>;
++		samsung,pin-drv = <5>;
++	};
++};
++
++&hsi2c0 {
++	codec: audio-codec@4 {
++		compatible = "samsung,cod3026x";
++		reg = <0x04>;
++		#sound-dai-cells = <0>;
++	};
++};
++
++/ {
++	sound {
++		compatible = "simple-audio-card";
++		simple-audio-card,name = "GalaxyTabActive2";
++		simple-audio-card,format = "i2s";
++		simple-audio-card,bitclock-master = <&snd_cpu>;
++		simple-audio-card,frame-master = <&snd_cpu>;
++		simple-audio-card,aux-devs = <&audmixer>;
++		simple-audio-card,widgets = "Speaker", "Speaker",
++					    "Speaker", "Earpiece",
++					    "Headphone", "Headphones";
++		simple-audio-card,routing = "Speaker", "SPKOUT",
++					    "Earpiece", "EPOUT",
++					    "Headphones", "HPOUTL",
++					    "Headphones", "HPOUTR";
++		snd_cpu: simple-audio-card,cpu {
++			sound-dai = <&i2s0 0>;
++		};
++		simple-audio-card,codec {
++			sound-dai = <&codec>;
++		};
++	};
++};
+-- 
+2.47.3
+

@@ -1,0 +1,15 @@
+#!/bin/sh
+# zram swap (lz4, half of RAM)
+if [ -e /sys/block/zram0 ] && ! grep -q zram0 /proc/swaps; then
+  echo lz4 > /sys/block/zram0/comp_algorithm 2>/dev/null || true
+  echo 1536M > /sys/block/zram0/disksize && mkswap /dev/zram0 >/dev/null && swapon -p 100 /dev/zram0
+fi
+# schedutil everywhere; eMMC: no I/O scheduler, small read-ahead
+for p in /sys/devices/system/cpu/cpufreq/policy*; do echo schedutil > $p/scaling_governor 2>/dev/null; done
+for q in /sys/block/mmcblk*/queue; do echo none > $q/scheduler 2>/dev/null; echo 128 > $q/read_ahead_kb 2>/dev/null; done
+# MGLRU on, thrashing protection 1 s
+echo y > /sys/kernel/mm/lru_gen/enabled 2>/dev/null; echo 1000 > /sys/kernel/mm/lru_gen/min_ttl_ms 2>/dev/null
+for g in /sys/class/devfreq/*.gpu; do cat $g/max_freq > $g/min_freq 2>/dev/null; done
+exit 0
+# schedutil: default 198us limit caused ~1500 switches/s and busy sugov threads
+[ -w /sys/devices/system/cpu/cpufreq/schedutil/rate_limit_us ] && echo 4000 > /sys/devices/system/cpu/cpufreq/schedutil/rate_limit_us

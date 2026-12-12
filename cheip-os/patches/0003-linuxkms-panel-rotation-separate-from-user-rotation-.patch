@@ -1,0 +1,89 @@
+From 6e8f45ac148853442c83adef0232dc764f0e4015 Mon Sep 17 00:00:00 2001
+From: gta2 <b@b>
+Date: Sat, 12 Dec 2026 11:14:58 +0000
+Subject: [PATCH 3/9] linuxkms: panel rotation separate from user rotation
+ (touch follows the user only); rotate: in_accel_mount_matrix, settle after 2
+ readings
+
+---
+ shell/src/ctl_rotate.rs                       |  4 ++--
+ .../display.rs                                | 20 +++++++++++++++++++
+ .../fullscreenwindowadapter.rs                |  2 +-
+ 3 files changed, 23 insertions(+), 3 deletions(-)
+
+diff --git a/shell/src/ctl_rotate.rs b/shell/src/ctl_rotate.rs
+index f0a2823..99daf4e 100644
+--- a/shell/src/ctl_rotate.rs
++++ b/shell/src/ctl_rotate.rs
+@@ -32,7 +32,7 @@ fn read(dir: &std::path::Path, axis: &str) -> Option<f32> {
+ /// "a, b, c; d, e, f; g, h, i" from in_mount_matrix (identity when missing)
+ fn mount_matrix(dir: &std::path::Path) -> [[f32; 3]; 3] {
+     let id = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+-    let Ok(t) = std::fs::read_to_string(dir.join("in_mount_matrix")) else { return id };
++    let Ok(t) = std::fs::read_to_string(dir.join("in_mount_matrix")).or_else(|_| std::fs::read_to_string(dir.join("in_accel_mount_matrix"))) else { return id };
+     let v: Vec<f32> = t.split(|c| c == ',' || c == ';').filter_map(|x| x.trim().parse().ok()).collect();
+     if v.len() != 9 {
+         return id;
+@@ -83,7 +83,7 @@ fn settle(o: Option<u32>, last: &mut Option<u32>, same: &mut u32) {
+         *same = 0;
+     }
+     *last = o;
+-    if let (Some(o), true) = (o, *same >= 2) {
++    if let (Some(o), true) = (o, *same >= 1) {
+         WANTED.store(o, Ordering::Relaxed);
+     }
+ }
+diff --git a/shell/vendor/i-slint-backend-linuxkms-1.19.1/display.rs b/shell/vendor/i-slint-backend-linuxkms-1.19.1/display.rs
+index fd4bebe..981f2a1 100644
+--- a/shell/vendor/i-slint-backend-linuxkms-1.19.1/display.rs
++++ b/shell/vendor/i-slint-backend-linuxkms-1.19.1/display.rs
+@@ -116,6 +116,16 @@ pub fn set_runtime_rotation(degrees: u32) {
+     RUNTIME_ROTATION.store(v, std::sync::atomic::Ordering::Relaxed);
+ }
+ 
++/// Cheip OS: how the panel is mounted (SLINT_KMS_PANEL_ROTATION, degrees). It
++/// turns the picture only: touch keeps following the user's rotation, as a
++/// panel glued upside down still has its digitizer in the user's frame
++pub(crate) fn panel_rotation() -> RenderingRotation {
++    static P: std::sync::OnceLock<RenderingRotation> = std::sync::OnceLock::new();
++    *P.get_or_init(|| {
++        std::env::var("SLINT_KMS_PANEL_ROTATION").ok().and_then(|s| s.as_str().try_into().ok()).unwrap_or_default()
++    })
++}
++
+ pub(crate) fn runtime_rotation() -> Option<RenderingRotation> {
+     match RUNTIME_ROTATION.load(std::sync::atomic::Ordering::Relaxed) {
+         0 => Some(RenderingRotation::NoRotation),
+@@ -127,6 +137,16 @@ pub(crate) fn runtime_rotation() -> Option<RenderingRotation> {
+ }
+ 
+ impl RenderingRotation {
++    /// Both rotations one after the other
++    pub(crate) fn compose(self, other: RenderingRotation) -> RenderingRotation {
++        match ((self.degrees() + other.degrees()) as u32) % 360 {
++            90 => RenderingRotation::Rotate90,
++            180 => RenderingRotation::Rotate180,
++            270 => RenderingRotation::Rotate270,
++            _ => RenderingRotation::NoRotation,
++        }
++    }
++
+     /// Touch point on the unrotated screen (logical units, screen w x h) to
+     /// the rotated window
+     pub fn screen_to_window(&self, x: f32, y: f32, w: f32, h: f32) -> (f32, f32) {
+diff --git a/shell/vendor/i-slint-backend-linuxkms-1.19.1/fullscreenwindowadapter.rs b/shell/vendor/i-slint-backend-linuxkms-1.19.1/fullscreenwindowadapter.rs
+index 0984d93..19ff56f 100644
+--- a/shell/vendor/i-slint-backend-linuxkms-1.19.1/fullscreenwindowadapter.rs
++++ b/shell/vendor/i-slint-backend-linuxkms-1.19.1/fullscreenwindowadapter.rs
+@@ -122,7 +122,7 @@ impl FullscreenWindowAdapter {
+ 
+     /// Cheip OS: the shell can turn the screen while running
+     fn current_rotation(&self) -> RenderingRotation {
+-        crate::display::runtime_rotation().unwrap_or(self.rotation)
++        crate::display::runtime_rotation().unwrap_or(self.rotation).compose(crate::display::panel_rotation())
+     }
+ 
+     pub fn set_loop_signal(&self, signal: calloop::LoopSignal) {
+-- 
+2.47.3
+

@@ -1,0 +1,394 @@
+From 6f4310e8ecc6af6bb0b5721083deb53bb0c9e052 Mon Sep 17 00:00:00 2001
+From: gta2 <b@b>
+Date: Sat, 12 Dec 2026 19:28:24 +0000
+Subject: [PATCH 42/43] ASoC: codecs: add Samsung COD3026X codec (playback:
+ speaker, earpiece, headphones)
+
+---
+ sound/soc/codecs/Kconfig    |   5 +
+ sound/soc/codecs/Makefile   |   3 +
+ sound/soc/codecs/cod3026x.c | 345 ++++++++++++++++++++++++++++++++++++
+ 3 files changed, 353 insertions(+)
+ create mode 100644 sound/soc/codecs/cod3026x.c
+
+diff --git a/sound/soc/codecs/Kconfig b/sound/soc/codecs/Kconfig
+index 4bf89019d..466627eec 100644
+--- a/sound/soc/codecs/Kconfig
++++ b/sound/soc/codecs/Kconfig
+@@ -771,6 +771,11 @@ config SND_SOC_CHV3_CODEC
+ 	  This codec does not have a control interface, it always outputs
+ 	  8 channel S32_LE audio.
+ 
++config SND_SOC_COD3026X
++	tristate "Samsung COD3026X codec (playback)"
++	depends on I2C
++	select REGMAP_I2C
++
+ config SND_SOC_CPCAP
+ 	tristate "Motorola CPCAP codec"
+ 	depends on MFD_CPCAP || COMPILE_TEST
+diff --git a/sound/soc/codecs/Makefile b/sound/soc/codecs/Makefile
+index a1ca65500..5231a0780 100644
+--- a/sound/soc/codecs/Makefile
++++ b/sound/soc/codecs/Makefile
+@@ -876,3 +876,6 @@ obj-$(CONFIG_SND_SOC_LPASS_TX_MACRO)	+= snd-soc-lpass-tx-macro.o
+ 
+ # Mux
+ obj-$(CONFIG_SND_SOC_SIMPLE_MUX)	+= snd-soc-simple-mux.o
++
++obj-$(CONFIG_SND_SOC_COD3026X) += snd-soc-cod3026x.o
++snd-soc-cod3026x-y := cod3026x.o
+diff --git a/sound/soc/codecs/cod3026x.c b/sound/soc/codecs/cod3026x.c
+new file mode 100644
+index 000000000..313a29dc9
+--- /dev/null
++++ b/sound/soc/codecs/cod3026x.c
+@@ -0,0 +1,345 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Samsung COD3026X audio codec, playback (speaker, earpiece, headphones).
++ *
++ * Minimal mainline driver for the Galaxy Tab Active2 (Exynos 7870). Register
++ * values and power-up order from the Samsung vendor driver
++ * sound/soc/codecs/cod3026x.c (3.18): init writes of
++ * cod3026x_post_fw_update_failure(), the SPKDRV/EPDRV/HPDRV DAPM events, the
++ * DA mixer bits of MIX_DA1/MIX_DA2 and the FORMAT register. The codec powers
++ * its DAC paths itself (PWAUTO_DA): the driver only selects which outputs.
++ *
++ * Default routing makes the speaker and the earpiece a stereo pair:
++ * speaker = left, earpiece = right; headphones get both channels.
++ * Capture, jack detection and the microphone are not supported yet.
++ */
++#include <linux/bits.h>
++#include <linux/delay.h>
++#include <linux/i2c.h>
++#include <linux/module.h>
++#include <linux/mod_devicetable.h>
++#include <linux/regmap.h>
++#include <linux/regulator/consumer.h>
++#include <sound/pcm_params.h>
++#include <sound/soc.h>
++#include <sound/tlv.h>
++
++#define C_PWAUTO_DA	0x17
++#define  PW_AUTO_DA	BIT(4)
++#define  APW_SPK	BIT(2)
++#define  APW_HP		BIT(1)
++#define  APW_EP		BIT(0)
++#define C_SV_HP		0x19
++#define C_VOL_HPL	0x30
++#define C_VOL_HPR	0x31
++#define C_VOL_EP_SPK	0x32
++#define C_MIX_AD1	0x23
++#define C_MIX_DA1	0x36
++#define  HPL_DCTL	7
++#define  HPL_DCTR	6
++#define  HPR_DCTL	3
++#define  HPR_DCTR	2
++#define C_MIX_DA2	0x37
++#define  EP_DCTL	7
++#define  EP_DCTR	6
++#define  SPK_DCTL	3
++#define  SPK_DCTR	2
++#define C_DIG_POWER	0x40
++#define  PDB_DACDIG	BIT(5)
++#define  RSTB_DAT_DA	BIT(4)
++#define  SYS_RSTB	BIT(3)
++#define  RSTB_OVFW_DA	BIT(2)
++#define C_FORMAT	0x41
++#define  WORD_LEN_SHIFT	6
++#define  WORD_LEN_MASK	(3 << WORD_LEN_SHIFT)
++#define  FMT_I2S	BIT(3)
++#define  BCLK_POL	BIT(1)
++#define  LRCLK_POL	BIT(0)
++#define C_DAC_L_VOL	0x51
++#define C_DAC_R_VOL	0x52
++#define C_CTRL_SPKS1	0xdd
++#define C_MAX		0xde
++
++struct cod {
++	struct regmap *map;
++};
++
++/* cod3026x_post_fw_update_failure(): the codec's working defaults, in order */
++static const struct reg_sequence cod_init[] = {
++	{ 0x81, 0x42 },		/* DET_ON */
++	{ 0x81, 0x43 },
++	{ 0x85, 0xff },		/* MIC_DET */
++	{ 0x86, 0xff },		/* DET_TIME */
++	{ 0x87, 0x0f },		/* LDO_DIG */
++	{ 0x88, 0xf2 },		/* KEY_TIME */
++	{ 0x8b, 0x0b },		/* MICBIAS2 */
++	{ 0x42, 0x0c },		/* ADC1 */
++	{ 0x5a, 0x1a },		/* DNC7 */
++	{ 0x77, 0x02 },		/* CTRL_CP */
++	{ C_CTRL_SPKS1, 0x82 },
++	{ 0x75, 0x11 },		/* AD_MIC3N_TRIM1 */
++	{ 0x78, 0x01 },		/* AD_MIC3N_TRIM2 */
++	/* post_fw_update_success(): mixers cleared */
++	{ C_MIX_AD1, 0x00 },
++	{ C_MIX_DA1, 0x00 },
++	{ C_MIX_DA2, 0x00 },
++	{ 0x85, 0x03 },
++};
++
++/* DAC: digital part out of reset and powered while a stream plays */
++static int cod_dac_event(struct snd_soc_dapm_widget *w, struct snd_kcontrol *k, int event)
++{
++	struct snd_soc_component *c = snd_soc_dapm_to_component(w->dapm);
++	const unsigned int bits = PDB_DACDIG | RSTB_DAT_DA | SYS_RSTB | RSTB_OVFW_DA;
++
++	if (SND_SOC_DAPM_EVENT_ON(event))
++		snd_soc_component_update_bits(c, C_DIG_POWER, bits, bits);
++	else
++		snd_soc_component_update_bits(c, C_DIG_POWER, PDB_DACDIG | RSTB_DAT_DA, 0);
++	return 0;
++}
++
++/* vendor spkdrv_ev: the auto power-up with the gain at 0, then the gain back */
++static int cod_spk_event(struct snd_soc_dapm_widget *w, struct snd_kcontrol *k, int event)
++{
++	struct snd_soc_component *c = snd_soc_dapm_to_component(w->dapm);
++	unsigned int gain;
++
++	switch (event) {
++	case SND_SOC_DAPM_PRE_PMU:
++		snd_soc_component_write(c, C_CTRL_SPKS1, 0x82);
++		gain = snd_soc_component_read(c, C_VOL_EP_SPK) & 0x0f;
++		snd_soc_component_update_bits(c, C_VOL_EP_SPK, 0x0f, 0);
++		snd_soc_component_update_bits(c, C_PWAUTO_DA, PW_AUTO_DA | APW_SPK, PW_AUTO_DA | APW_SPK);
++		msleep(135);
++		snd_soc_component_update_bits(c, C_VOL_EP_SPK, 0x0f, gain);
++		break;
++	case SND_SOC_DAPM_PRE_PMD:
++		snd_soc_component_update_bits(c, C_PWAUTO_DA, APW_SPK, 0);
++		break;
++	}
++	return 0;
++}
++
++static int cod_ep_event(struct snd_soc_dapm_widget *w, struct snd_kcontrol *k, int event)
++{
++	struct snd_soc_component *c = snd_soc_dapm_to_component(w->dapm);
++
++	switch (event) {
++	case SND_SOC_DAPM_PRE_PMU:
++		snd_soc_component_update_bits(c, C_PWAUTO_DA, PW_AUTO_DA | APW_EP, PW_AUTO_DA | APW_EP);
++		msleep(136);
++		break;
++	case SND_SOC_DAPM_PRE_PMD:
++		snd_soc_component_update_bits(c, C_PWAUTO_DA, APW_EP, 0);
++		break;
++	}
++	return 0;
++}
++
++static int cod_hp_event(struct snd_soc_dapm_widget *w, struct snd_kcontrol *k, int event)
++{
++	struct snd_soc_component *c = snd_soc_dapm_to_component(w->dapm);
++
++	switch (event) {
++	case SND_SOC_DAPM_PRE_PMU:
++		/* vendor hpdrv_ev: soft volume skipped, auto power-up (DNC not used) */
++		snd_soc_component_update_bits(c, C_SV_HP, BIT(0), BIT(0));
++		snd_soc_component_update_bits(c, C_PWAUTO_DA, PW_AUTO_DA | APW_HP, PW_AUTO_DA | APW_HP);
++		usleep_range(100, 200);
++		break;
++	case SND_SOC_DAPM_PRE_PMD:
++		snd_soc_component_update_bits(c, C_PWAUTO_DA, APW_HP, 0);
++		break;
++	}
++	return 0;
++}
++
++static const struct snd_kcontrol_new spk_mix[] = {
++	SOC_DAPM_SINGLE("DACL Switch", C_MIX_DA2, SPK_DCTL, 1, 0),
++	SOC_DAPM_SINGLE("DACR Switch", C_MIX_DA2, SPK_DCTR, 1, 0),
++};
++static const struct snd_kcontrol_new ep_mix[] = {
++	SOC_DAPM_SINGLE("DACL Switch", C_MIX_DA2, EP_DCTL, 1, 0),
++	SOC_DAPM_SINGLE("DACR Switch", C_MIX_DA2, EP_DCTR, 1, 0),
++};
++static const struct snd_kcontrol_new hpl_mix[] = {
++	SOC_DAPM_SINGLE("DACL Switch", C_MIX_DA1, HPL_DCTL, 1, 0),
++	SOC_DAPM_SINGLE("DACR Switch", C_MIX_DA1, HPL_DCTR, 1, 0),
++};
++static const struct snd_kcontrol_new hpr_mix[] = {
++	SOC_DAPM_SINGLE("DACL Switch", C_MIX_DA1, HPR_DCTL, 1, 0),
++	SOC_DAPM_SINGLE("DACR Switch", C_MIX_DA1, HPR_DCTR, 1, 0),
++};
++
++static const struct snd_soc_dapm_widget cod_widgets[] = {
++	SND_SOC_DAPM_AIF_IN("AIF1RX", "Playback", 0, SND_SOC_NOPM, 0, 0),
++	SND_SOC_DAPM_DAC_E("DAC", NULL, SND_SOC_NOPM, 0, 0, cod_dac_event,
++			   SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
++	SND_SOC_DAPM_MIXER("SPK Mixer", SND_SOC_NOPM, 0, 0, spk_mix, ARRAY_SIZE(spk_mix)),
++	SND_SOC_DAPM_MIXER("EP Mixer", SND_SOC_NOPM, 0, 0, ep_mix, ARRAY_SIZE(ep_mix)),
++	SND_SOC_DAPM_MIXER("HPL Mixer", SND_SOC_NOPM, 0, 0, hpl_mix, ARRAY_SIZE(hpl_mix)),
++	SND_SOC_DAPM_MIXER("HPR Mixer", SND_SOC_NOPM, 0, 0, hpr_mix, ARRAY_SIZE(hpr_mix)),
++	SND_SOC_DAPM_OUT_DRV_E("SPKDRV", SND_SOC_NOPM, 0, 0, NULL, 0, cod_spk_event,
++			       SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_PRE_PMD),
++	SND_SOC_DAPM_OUT_DRV_E("EPDRV", SND_SOC_NOPM, 0, 0, NULL, 0, cod_ep_event,
++			       SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_PRE_PMD),
++	SND_SOC_DAPM_OUT_DRV_E("HPDRV", SND_SOC_NOPM, 0, 0, NULL, 0, cod_hp_event,
++			       SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_PRE_PMD),
++	SND_SOC_DAPM_OUTPUT("SPKOUT"),
++	SND_SOC_DAPM_OUTPUT("EPOUT"),
++	SND_SOC_DAPM_OUTPUT("HPOUTL"),
++	SND_SOC_DAPM_OUTPUT("HPOUTR"),
++};
++
++static const struct snd_soc_dapm_route cod_routes[] = {
++	{ "DAC", NULL, "AIF1RX" },
++	{ "SPK Mixer", "DACL Switch", "DAC" },
++	{ "SPK Mixer", "DACR Switch", "DAC" },
++	{ "EP Mixer", "DACL Switch", "DAC" },
++	{ "EP Mixer", "DACR Switch", "DAC" },
++	{ "HPL Mixer", "DACL Switch", "DAC" },
++	{ "HPL Mixer", "DACR Switch", "DAC" },
++	{ "HPR Mixer", "DACL Switch", "DAC" },
++	{ "HPR Mixer", "DACR Switch", "DAC" },
++	{ "SPKDRV", NULL, "SPK Mixer" },
++	{ "EPDRV", NULL, "EP Mixer" },
++	{ "HPDRV", NULL, "HPL Mixer" },
++	{ "HPDRV", NULL, "HPR Mixer" },
++	{ "SPKOUT", NULL, "SPKDRV" },
++	{ "EPOUT", NULL, "EPDRV" },
++	{ "HPOUTL", NULL, "HPDRV" },
++	{ "HPOUTR", NULL, "HPDRV" },
++};
++
++static const struct snd_kcontrol_new cod_controls[] = {
++	/* 0x97 is 0 dB in the vendor tables; 0.375 dB steps */
++	SOC_DOUBLE_R("DAC Playback Volume", C_DAC_L_VOL, C_DAC_R_VOL, 0, 0x97, 0),
++	SOC_SINGLE("Speaker Playback Volume", C_VOL_EP_SPK, 0, 15, 0),
++	SOC_SINGLE("Earpiece Playback Volume", C_VOL_EP_SPK, 4, 15, 0),
++	SOC_DOUBLE_R("Headphone Playback Volume", C_VOL_HPL, C_VOL_HPR, 0, 63, 1),
++};
++
++static int cod_hw_params(struct snd_pcm_substream *ss, struct snd_pcm_hw_params *p,
++			 struct snd_soc_dai *dai)
++{
++	/*
++	 * The audio mixer in front always sends 24 bit at 64 fs to the codec
++	 * (its INAMP_CTL), whatever the stream: the vendor fixes 24 bit too
++	 */
++	snd_soc_component_update_bits(dai->component, C_FORMAT, WORD_LEN_MASK, 2 << WORD_LEN_SHIFT);
++	return 0;
++}
++
++static int cod_set_fmt(struct snd_soc_dai *dai, unsigned int fmt)
++{
++	unsigned int v = 0;
++
++	if ((fmt & SND_SOC_DAIFMT_CLOCK_PROVIDER_MASK) != SND_SOC_DAIFMT_CBC_CFC)
++		return -EINVAL;	/* the codec is always the clock consumer here */
++	switch (fmt & SND_SOC_DAIFMT_FORMAT_MASK) {
++	case SND_SOC_DAIFMT_I2S: v |= FMT_I2S; break;
++	case SND_SOC_DAIFMT_LEFT_J: break;
++	default: return -EINVAL;
++	}
++	switch (fmt & SND_SOC_DAIFMT_INV_MASK) {
++	case SND_SOC_DAIFMT_NB_NF: break;
++	case SND_SOC_DAIFMT_IB_IF: v |= BCLK_POL | LRCLK_POL; break;
++	case SND_SOC_DAIFMT_IB_NF: v |= BCLK_POL; break;
++	case SND_SOC_DAIFMT_NB_IF: v |= LRCLK_POL; break;
++	default: return -EINVAL;
++	}
++	snd_soc_component_update_bits(dai->component, C_FORMAT, FMT_I2S | BCLK_POL | LRCLK_POL, v);
++	return 0;
++}
++
++static const struct snd_soc_dai_ops cod_dai_ops = {
++	.hw_params = cod_hw_params,
++	.set_fmt = cod_set_fmt,
++};
++
++static struct snd_soc_dai_driver cod_dai = {
++	.name = "cod3026x-aif1",
++	.playback = {
++		.stream_name = "Playback",
++		.channels_min = 1,
++		.channels_max = 2,
++		.rates = SNDRV_PCM_RATE_8000_48000,
++		.formats = SNDRV_PCM_FMTBIT_S16_LE | SNDRV_PCM_FMTBIT_S24_LE,
++	},
++	.ops = &cod_dai_ops,
++};
++
++static int cod_probe(struct snd_soc_component *c)
++{
++	struct cod *cod = snd_soc_component_get_drvdata(c);
++	int ret;
++
++	ret = regmap_multi_reg_write(cod->map, cod_init, ARRAY_SIZE(cod_init));
++	if (ret)
++		return ret;
++	/* stereo pair: speaker = left, earpiece = right; headphones L/R */
++	regmap_write(cod->map, C_MIX_DA2, BIT(SPK_DCTL) | BIT(EP_DCTR));
++	regmap_write(cod->map, C_MIX_DA1, BIT(HPL_DCTL) | BIT(HPR_DCTR));
++	/* gains: the earpiece is weaker, it goes higher than the speaker */
++	regmap_update_bits(cod->map, C_VOL_EP_SPK, 0xff, 0xc8);
++	regmap_write(cod->map, C_DAC_L_VOL, 0x97);
++	regmap_write(cod->map, C_DAC_R_VOL, 0x97);
++	return 0;
++}
++
++static const struct snd_soc_component_driver cod_component = {
++	.probe = cod_probe,
++	.controls = cod_controls,
++	.num_controls = ARRAY_SIZE(cod_controls),
++	.dapm_widgets = cod_widgets,
++	.num_dapm_widgets = ARRAY_SIZE(cod_widgets),
++	.dapm_routes = cod_routes,
++	.num_dapm_routes = ARRAY_SIZE(cod_routes),
++	.idle_bias_on = 0,
++	.endianness = 1,
++};
++
++static const struct regmap_config cod_regmap = {
++	.reg_bits = 8,
++	.val_bits = 8,
++	.max_register = C_MAX,
++	.cache_type = REGCACHE_NONE,
++};
++
++static int cod_i2c_probe(struct i2c_client *client)
++{
++	struct device *dev = &client->dev;
++	struct cod *cod;
++	int ret;
++
++	cod = devm_kzalloc(dev, sizeof(*cod), GFP_KERNEL);
++	if (!cod)
++		return -ENOMEM;
++	ret = devm_regulator_get_enable_optional(dev, "vdd");
++	if (ret && ret != -ENODEV)
++		return dev_err_probe(dev, ret, "vdd\n");
++	cod->map = devm_regmap_init_i2c(client, &cod_regmap);
++	if (IS_ERR(cod->map))
++		return PTR_ERR(cod->map);
++	i2c_set_clientdata(client, cod);
++	return devm_snd_soc_register_component(dev, &cod_component, &cod_dai, 1);
++}
++
++static const struct of_device_id cod_of_match[] = {
++	{ .compatible = "samsung,cod3026x" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, cod_of_match);
++
++static struct i2c_driver cod_driver = {
++	.driver = {
++		.name = "cod3026x",
++		.of_match_table = cod_of_match,
++	},
++	.probe = cod_i2c_probe,
++};
++module_i2c_driver(cod_driver);
++
++MODULE_DESCRIPTION("Samsung COD3026X codec (playback)");
++MODULE_LICENSE("GPL");
+-- 
+2.47.3
+

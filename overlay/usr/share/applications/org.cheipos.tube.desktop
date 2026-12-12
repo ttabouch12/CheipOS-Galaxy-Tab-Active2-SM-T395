@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Cheip Tube
+Comment=YouTube with hardware video decoding
+Exec=/usr/local/bin/cheip-tube
+Icon=multimedia-video-player
+Categories=AudioVideo;Video;Player;
+StartupWMClass=org.cheipos.tube

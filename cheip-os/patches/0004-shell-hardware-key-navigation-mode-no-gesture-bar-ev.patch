@@ -1,0 +1,70 @@
+From 71de97b5039abc3d52ddc5e43a711d202373e2ae Mon Sep 17 00:00:00 2001
+From: gta2 <b@b>
+Date: Sat, 12 Dec 2026 11:47:57 +0000
+Subject: [PATCH 4/9] shell: hardware-key navigation mode (no gesture bar);
+ every expanded shade tile shows its name
+
+---
+ shell/src/main.rs      | 3 +++
+ shell/ui/data.slint    | 2 ++
+ shell/ui/main.slint    | 2 +-
+ shell/ui/screens.slint | 3 ++-
+ 4 files changed, 8 insertions(+), 2 deletions(-)
+
+diff --git a/shell/src/main.rs b/shell/src/main.rs
+index 763036d..e7a5ed3 100644
+--- a/shell/src/main.rs
++++ b/shell/src/main.rs
+@@ -52,6 +52,9 @@ fn main() -> Result<(), slint::PlatformError> {
+         // GPU: animations stay, blurred shadows go (see Theme.flat)
+         ui.global::<cheip_shell::Theme>().set_flat(true);
+     }
++    if std::env::var("CHEIP_HW_NAV").map(|v| v == "1").unwrap_or(false) {
++        ui.global::<cheip_shell::Shell>().set_hw_nav(true);
++    }
+     // The whole shell stays locked in RAM, heap included. 0.6.26 unlocked the
+     // heap after the start to save memory: it went to the swap (17 MB
+     // resident, 05/12) and every touch and frame waited for it to come back
+diff --git a/shell/ui/data.slint b/shell/ui/data.slint
+index 2ae2c6b..16341ca 100644
+--- a/shell/ui/data.slint
++++ b/shell/ui/data.slint
+@@ -257,6 +257,8 @@ export global Sys {
+ export struct WlLayer { x: length, y: length, w: length, h: length, img: image }
+ 
+ export global Shell {
++    // hardware Back/Home/Recents keys (CHEIP_HW_NAV=1): no gesture bar, no on-screen buttons
++    in-out property <bool> hw-nav: false;
+     // Short vibration for system buttons
+     callback haptic();
+     // Gesture strip: a tap on it is handed to what is under it (x, y in the window)
+diff --git a/shell/ui/main.slint b/shell/ui/main.slint
+index a4c9bd8..41d01a6 100644
+--- a/shell/ui/main.slint
++++ b/shell/ui/main.slint
+@@ -489,7 +489,7 @@ export component AppWindow inherits Window {
+ 
+     // Gesture navigation (chosen in Settings): short swipe up = home, long = recents.
+     // Lite: the app does not follow the finger, the gesture is judged on release
+-    if root.unlocked && !root.kb-open && !Sys.nav-buttons: gbar := Rectangle {
++    if root.unlocked && !root.kb-open && !Sys.nav-buttons && !Shell.hw-nav: gbar := Rectangle {
+         // a turned phone is only 360 px tall: a slightly taller strip than
+         // upright and a shorter swipe for the recent apps (170 px was half
+         // the screen). Not more: at 84 px it took every scroll that began in
+diff --git a/shell/ui/screens.slint b/shell/ui/screens.slint
+index 5abed4a..4c35844 100644
+--- a/shell/ui/screens.slint
++++ b/shell/ui/screens.slint
+@@ -2127,7 +2127,8 @@ export component ControlsPanel inherits Rectangle {
+     property <length> cw: root.land ? max(300px, min(440px, root.width * 0.44)) : root.width;
+     property <length> big-w: (root.cw - 2 * root.pad - root.gap) / 2;
+     property <length> small-w: (root.cw - 2 * root.pad - 3 * root.gap) / 4;
+-    property <int> nbig: 2;
++    // expanded: every tile wide, with its name (icons alone were ambiguous)
++    property <int> nbig: Sys.toggles.length;
+     // compact tiles: more room for notifications
+     // a turned phone (360 px): the brightness slider was cut at the bottom
+     property <length> th: root.short ? 40px : 56px;
+-- 
+2.47.3
+

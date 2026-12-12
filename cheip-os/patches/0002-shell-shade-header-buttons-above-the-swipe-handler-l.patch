@@ -1,0 +1,135 @@
+From e628f799f7e7cd72f5e694f96a805f58d5d9c1d5 Mon Sep 17 00:00:00 2001
+From: gta2 <b@b>
+Date: Sat, 12 Dec 2026 11:00:48 +0000
+Subject: [PATCH 2/9] shell: shade header buttons above the swipe handler;
+ long-press a tile opens its settings page
+
+---
+ shell/Cargo.lock       | 26 ++++++++++++++++++++++++++
+ shell/ui/screens.slint | 38 ++++++++++++++++++++++++--------------
+ 2 files changed, 50 insertions(+), 14 deletions(-)
+
+diff --git a/shell/Cargo.lock b/shell/Cargo.lock
+index 31c7bce..0269532 100644
+--- a/shell/Cargo.lock
++++ b/shell/Cargo.lock
+@@ -769,6 +769,7 @@ dependencies = [
+  "grammers-mtsender",
+  "grammers-session",
+  "gstreamer",
++ "gstreamer-allocators",
+  "gstreamer-app",
+  "gstreamer-video",
+  "i-slint-backend-linuxkms",
+@@ -2276,6 +2277,31 @@ dependencies = [
+  "thiserror 2.0.21",
+ ]
+ 
++[[package]]
++name = "gstreamer-allocators"
++version = "0.25.4"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "58945dc4d271f16e99fdea35cdbb1161c6cbfa0db9b8511d4e4ccf34bd4e8ef9"
++dependencies = [
++ "glib",
++ "gstreamer",
++ "gstreamer-allocators-sys",
++ "libc",
++]
++
++[[package]]
++name = "gstreamer-allocators-sys"
++version = "0.25.4"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "1c56f6a624f91b9cffbfcab33ce87743836ab36a1d14c1bb743c4fc3849bbe7c"
++dependencies = [
++ "glib-sys",
++ "gobject-sys",
++ "gstreamer-sys",
++ "libc",
++ "system-deps",
++]
++
+ [[package]]
+ name = "gstreamer-app"
+ version = "0.25.2"
+diff --git a/shell/ui/screens.slint b/shell/ui/screens.slint
+index 885613d..5abed4a 100644
+--- a/shell/ui/screens.slint
++++ b/shell/ui/screens.slint
+@@ -1983,6 +1983,12 @@ component QsTile inherits Rectangle {
+     in property <bool> on;
+     in property <float> wide: 0;
+     callback clicked();
++    callback long-pressed();
++    property <bool> lp-fired: false;
++    lpt := Timer {
++        interval: 500ms; running: ta.pressed && !root.lp-fired;
++        triggered => { root.lp-fired = true; root.long-pressed(); }
++    }
+     border-radius: ta.pressed ? 18px : (root.on && root.wide < 0.5 ? 20px : self.height / 2);
+     background: root.on ? Theme.primary : Theme.container-high;
+     animate background { duration: 240ms; }
+@@ -2003,7 +2009,10 @@ component QsTile inherits Rectangle {
+         Text { text: root.label; color: root.on ? Theme.on-primary : Theme.on-surface; font-family: Theme.body; font-size: 14px; font-weight: 600; overflow: elide; }
+         Text { text: root.on ? @tr("On") : @tr("Off"); color: root.on ? Theme.on-primary.with-alpha(0.8) : Theme.on-surface-variant; font-family: Theme.body; font-size: 13px; overflow: elide; }
+     }
+-    ta := TouchArea { clicked => { root.clicked(); } }
++    ta := TouchArea {
++        clicked => { if (!root.lp-fired) { root.clicked(); } root.lp-fired = false; }
++        pointer-event(ev) => { if (ev.kind == PointerEventKind.down) { root.lp-fired = false; } }
++    }
+ }
+ 
+ component QsEditor inherits Rectangle {
+@@ -2153,18 +2162,6 @@ export component ControlsPanel inherits Rectangle {
+         x: 21px; y: 60px;
+         text: Sys.date; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 13px;
+     }
+-    RoundButton {
+-        x: root.cw - 150px; y: 28px; icon: Icons.edit; fill: Theme.container-high;
+-        clicked => { Sys.qs-edit = true; }
+-    }
+-    RoundButton {
+-        x: root.cw - 102px; y: 28px; icon: Icons.power; fill: Theme.container-high;
+-        clicked => { Shell.controls-open = false; Shell.power-menu = true; }
+-    }
+-    RoundButton {
+-        x: root.cw - 54px; y: 28px; icon: Icons.gear-f; fill: Theme.container-high;
+-        clicked => { Shell.controls-open = false; Settings.open-page(""); Shell.open-app("settings", root.width - 54px, 30px, 44px); }
+-    }
+ 
+     // Quick settings, like Android: the first pull shows one row of four
+     // tiles over the notifications; pulling again on the tiles opens them
+@@ -2221,7 +2218,7 @@ export component ControlsPanel inherits Rectangle {
+             height: root.th;
+             opacity: i < 4 ? 1 : max(0, min(1, (root.ee - 0.35) / 0.65));
+             visible: self.opacity > 0.01;
+-            QsTile { width: parent.width; height: root.th; glyph: t.glyph; label: t.label; on: t.on; wide: parent.big ? root.ee : 0; clicked => { Sys.toggle(t.id); } }
++            QsTile { width: parent.width; height: root.th; glyph: t.glyph; label: t.label; on: t.on; wide: parent.big ? root.ee : 0; clicked => { Sys.toggle(t.id); } long-pressed => { Shell.controls-open = false; Settings.open-page((t.id == "wifi" || t.id == "data" || t.id == "airplane" || t.id == "hotspot") ? "network" : t.id == "bt" ? "devices" : t.id == "eco" ? "battery" : t.id == "dnd" ? "notifications" : t.id == "loc" ? "location" : (t.id == "rotate" || t.id == "dark" || t.id == "night" || t.id == "nightlight") ? "display" : ""); Shell.open-app("settings", root.width / 2, 200px, 44px); } }
+         }
+ 
+         Slider {
+@@ -2241,6 +2238,19 @@ export component ControlsPanel inherits Rectangle {
+             clicked => { root.e = root.e0 > 0.5 ? 0 : 1; root.e0 = root.e; }
+         }
+     }
++    // header buttons after the swipe handler: on top of it, so taps reach them
++    RoundButton {
++        x: root.cw - 150px; y: 28px; icon: Icons.edit; fill: Theme.container-high;
++        clicked => { Sys.qs-edit = true; }
++    }
++    RoundButton {
++        x: root.cw - 102px; y: 28px; icon: Icons.power; fill: Theme.container-high;
++        clicked => { Shell.controls-open = false; Shell.power-menu = true; }
++    }
++    RoundButton {
++        x: root.cw - 54px; y: 28px; icon: Icons.gear-f; fill: Theme.container-high;
++        clicked => { Shell.controls-open = false; Settings.open-page(""); Shell.open-app("settings", root.width - 54px, 30px, 44px); }
++    }
+ 
+     if root.land: Rectangle { x: root.cw - 1px; y: 32px; width: 1px; height: parent.height - 64px; background: Theme.outline-variant.with-alpha(0.5); }
+     // Notifiche
+-- 
+2.47.3
+

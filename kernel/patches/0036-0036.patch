@@ -1,0 +1,25 @@
+From 0bf76beed2fef33df8b37ced5aebae30b146c719 Mon Sep 17 00:00:00 2001
+From: b <b@b>
+Date: Fri, 11 Dec 2026 19:22:31 +0000
+Subject: [PATCH 36/43] 0036
+
+---
+ drivers/gpu/drm/panfrost/panfrost_job.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/drivers/gpu/drm/panfrost/panfrost_job.c b/drivers/gpu/drm/panfrost/panfrost_job.c
+index 82acabb21..d4074a32b 100644
+--- a/drivers/gpu/drm/panfrost/panfrost_job.c
++++ b/drivers/gpu/drm/panfrost/panfrost_job.c
+@@ -22,7 +22,7 @@
+ #include "panfrost_mmu.h"
+ #include "panfrost_dump.h"
+ 
+-#define JOB_TIMEOUT_MS 500
++#define JOB_TIMEOUT_MS 3000 /* gta2: T830 MP1 is slow; GTK4 blur jobs exceed 500ms */
+ 
+ #define job_write(dev, reg, data) writel(data, dev->iomem + (reg))
+ #define job_read(dev, reg) readl(dev->iomem + (reg))
+-- 
+2.47.3
+

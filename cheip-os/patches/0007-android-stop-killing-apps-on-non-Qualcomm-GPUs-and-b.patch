@@ -1,0 +1,71 @@
+From b365ebd397d6562c473db8f82364186a8d331af6 Mon Sep 17 00:00:00 2001
+From: gta2 <b@b>
+Date: Sat, 12 Dec 2026 15:05:53 +0000
+Subject: [PATCH 7/9] android: stop killing apps on non-Qualcomm GPUs and
+ big-RAM devices
+
+gpu_free_mb() assumed an msm VRAM carveout (64 MB guess): on Mali it always
+read 'short', so every Android app was force-stopped 8 s after leaving
+Android. One-app-at-a-time now only under 2 GB RAM.
+---
+ shell/src/ctl_mem.rs |  9 +++++++++
+ shell/src/ctl_wl.rs  | 12 ++++++++++--
+ 2 files changed, 19 insertions(+), 2 deletions(-)
+
+diff --git a/shell/src/ctl_mem.rs b/shell/src/ctl_mem.rs
+index d24d27f..bdb23ef 100644
+--- a/shell/src/ctl_mem.rs
++++ b/shell/src/ctl_mem.rs
+@@ -304,3 +304,12 @@ fn show_freed(mb: i32) {
+     });
+     FREED_TIMER.with(|f| *f.borrow_mut() = Some(t));
+ }
++
++/// Total RAM in MB (MemTotal)
++pub fn total_mb() -> u64 {
++    std::fs::read_to_string("/proc/meminfo")
++        .ok()
++        .and_then(|m| m.lines().find(|l| l.starts_with("MemTotal:")).and_then(|l| l.split_whitespace().nth(1)?.parse::<u64>().ok()))
++        .map(|k| k / 1024)
++        .unwrap_or(0)
++}
+diff --git a/shell/src/ctl_wl.rs b/shell/src/ctl_wl.rs
+index 448b73d..64f9465 100644
+--- a/shell/src/ctl_wl.rs
++++ b/shell/src/ctl_wl.rs
+@@ -678,7 +678,9 @@ pub fn open(ui: &AppWindow, app: &str, android: bool) {
+     if android && ANDROID_FROZEN.load(Ordering::Relaxed) {
+         std::thread::spawn(|| android_freeze(false));
+     }
+-    if android {
++    // only with little RAM (under 2 GB): with 2.8 GB, opening Aurora closed
++    // NewPipe for nothing (12/12)
++    if android && crate::ctl_mem::total_mb() < 2048 {
+         let others = crate::controller::other_android_apps(app);
+         if !others.is_empty() {
+             for o in &others {
+@@ -864,6 +866,12 @@ pub fn gpu_pressure() {
+ 
+ /// Graphics memory left in the carveout (MB), from the GPU's own count
+ fn gpu_free_mb() -> Option<u64> {
++    // only Qualcomm (msm) has a carveout: Mali/panfrost and others draw from
++    // system RAM, and the fixed 64 MB guess made every Android app stop 8 s
++    // after leaving Android (Tab Active2, 12/12)
++    if !std::path::Path::new("/sys/module/msm").exists() {
++        return None;
++    }
+     // msm.vram on the kernel command line wins over the modprobe option
+     let vram_mb = std::fs::read_to_string("/proc/cmdline")
+         .ok()
+@@ -1330,7 +1338,7 @@ pub fn hide(ui: &AppWindow) {
+             if !ANDROID_SHOWN.load(Ordering::Relaxed) && !android_pending() && android_session() && !ANDROID_FROZEN.load(Ordering::Relaxed) {
+                 // the apps stay (frozen with Android, back as they were) unless
+                 // graphics memory is short: then they stop and free it
+-                let short = gpu_free_mb().map(|f| f < 40).unwrap_or(true);
++                let short = gpu_free_mb().map(|f| f < 40).unwrap_or(false);
+                 let apps = if short { apps } else { Vec::new() };
+                 for p in &apps {
+                     crate::system::helper(&["android", "force-stop", p]);
+-- 
+2.47.3
+

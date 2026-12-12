@@ -1,0 +1,113 @@
+From 784506412ba1146e408090708e7fffb1f070bf3f Mon Sep 17 00:00:00 2001
+From: gta2 <b@b>
+Date: Sat, 12 Dec 2026 19:28:23 +0000
+Subject: [PATCH 41/43] leds: add SM5705 flash LED torch driver (movie mode)
+
+---
+ drivers/leds/leds-sm5705-torch.c | 94 ++++++++++++++++++++++++++++++++
+ 1 file changed, 94 insertions(+)
+ create mode 100644 drivers/leds/leds-sm5705-torch.c
+
+diff --git a/drivers/leds/leds-sm5705-torch.c b/drivers/leds/leds-sm5705-torch.c
+new file mode 100644
+index 000000000..03ca7b404
+--- /dev/null
++++ b/drivers/leds/leds-sm5705-torch.c
+@@ -0,0 +1,94 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Torch (movie mode) of the Silicon Mitus SM5705 flash LED driver, as found
++ * in the Samsung Galaxy Tab Active2 (SM-T395).
++ *
++ * Register use follows Samsung's leds-sm5705.c (I2C control, no GPIO):
++ *   FLED1CNTL4 (0x1A) bits 4:0  torch current, (mA / 10) - 1, 10..320 mA
++ *   FLED1CNTL1 (0x17) bits 1:0  0 = off, 1 = movie (torch) mode
++ */
++
++#include <linux/leds.h>
++#include <linux/module.h>
++#include <linux/platform_device.h>
++#include <linux/regmap.h>
++
++#define SM5705_REG_FLED1CNTL1	0x17
++#define SM5705_REG_FLED1CNTL4	0x1a
++#define SM5705_FLED_MODE_MASK	0x03
++#define SM5705_FLED_MODE_OFF	0x00
++#define SM5705_FLED_MODE_MOVIE	0x01
++#define SM5705_TORCH_CUR_MASK	0x1f
++/* brightness 1..32 -> 10..320 mA; the stock driver's default is 60 mA */
++#define SM5705_TORCH_MAX_STEPS	32
++#define SM5705_TORCH_DEFAULT	6
++
++struct sm5705_torch {
++	struct led_classdev cdev;
++	struct regmap *regmap;
++};
++
++static int sm5705_torch_set(struct led_classdev *cdev, enum led_brightness b)
++{
++	struct sm5705_torch *t = container_of(cdev, struct sm5705_torch, cdev);
++	int ret;
++
++	if (b == LED_OFF)
++		return regmap_update_bits(t->regmap, SM5705_REG_FLED1CNTL1,
++					  SM5705_FLED_MODE_MASK, SM5705_FLED_MODE_OFF);
++
++	ret = regmap_update_bits(t->regmap, SM5705_REG_FLED1CNTL4,
++				 SM5705_TORCH_CUR_MASK, (b - 1) & SM5705_TORCH_CUR_MASK);
++	if (ret)
++		return ret;
++
++	return regmap_update_bits(t->regmap, SM5705_REG_FLED1CNTL1,
++				  SM5705_FLED_MODE_MASK, SM5705_FLED_MODE_MOVIE);
++}
++
++static int sm5705_torch_probe(struct platform_device *pdev)
++{
++	struct sm5705_torch *t;
++
++	t = devm_kzalloc(&pdev->dev, sizeof(*t), GFP_KERNEL);
++	if (!t)
++		return -ENOMEM;
++
++	t->regmap = dev_get_regmap(pdev->dev.parent, NULL);
++	if (!t->regmap)
++		return dev_err_probe(&pdev->dev, -ENODEV, "no parent regmap\n");
++
++	t->cdev.name = "white:torch";
++	/* full brightness from userspace means the stock 60 mA, not 320 mA */
++	t->cdev.max_brightness = SM5705_TORCH_DEFAULT;
++	t->cdev.brightness_set_blocking = sm5705_torch_set;
++	t->cdev.flags = LED_CORE_SUSPENDRESUME;
++
++	/* start off, whatever the bootloader left */
++	regmap_update_bits(t->regmap, SM5705_REG_FLED1CNTL1,
++			   SM5705_FLED_MODE_MASK, SM5705_FLED_MODE_OFF);
++
++	return devm_led_classdev_register(&pdev->dev, &t->cdev);
++}
++
++static void sm5705_torch_remove(struct platform_device *pdev)
++{
++	struct regmap *regmap = dev_get_regmap(pdev->dev.parent, NULL);
++
++	if (regmap)
++		regmap_update_bits(regmap, SM5705_REG_FLED1CNTL1,
++				   SM5705_FLED_MODE_MASK, SM5705_FLED_MODE_OFF);
++}
++
++static struct platform_driver sm5705_torch_driver = {
++	.driver = {
++		.name = "sm5705-torch",
++	},
++	.probe = sm5705_torch_probe,
++	.remove = sm5705_torch_remove,
++};
++module_platform_driver(sm5705_torch_driver);
++
++MODULE_DESCRIPTION("Silicon Mitus SM5705 torch LED");
++MODULE_LICENSE("GPL");
++MODULE_ALIAS("platform:sm5705-torch");
+-- 
+2.47.3
+

@@ -1,0 +1,709 @@
+From e39826ec98fe2f46d395e24a5c2790f713ed3e36 Mon Sep 17 00:00:00 2001
+From: gta2 <b@b>
+Date: Fri, 11 Dec 2026 20:49:06 +0000
+Subject: [PATCH 1/9] shell: zero-copy hardware video (V4L2 dma-buf -> EGL ->
+ GPU)
+
+---
+ shell/Cargo.toml       |   3 +-
+ shell/src/ctl_files.rs |  22 +-
+ shell/src/hwvideo.rs   | 485 +++++++++++++++++++++++++++++++++++++++++
+ shell/src/lib.rs       |   2 +
+ shell/src/media.rs     |   4 +
+ shell/src/player.rs    |  62 +++++-
+ 6 files changed, 566 insertions(+), 12 deletions(-)
+ create mode 100644 shell/src/hwvideo.rs
+
+diff --git a/shell/Cargo.toml b/shell/Cargo.toml
+index 07bcb70..6396ab0 100644
+--- a/shell/Cargo.toml
++++ b/shell/Cargo.toml
+@@ -46,7 +46,7 @@ device = [
+ # Telefono con Skia (Ganesh GLES) sul pipe MDP: meno CPU per frame di FemtoVG
+ device-skia = ["device", "slint/renderer-skia-opengl"]
+ # Tutto ciò che parla col sistema: GStreamer, rete, tag audio
+-native = ["dep:smithay", "dep:sha2", "dep:ring", "dep:gstreamer", "dep:gstreamer-app", "dep:gstreamer-video", "dep:lofty", "dep:ureq", "dep:libc", "dep:rustls", "dep:webpki-roots", "dep:mailparse", "dep:grammers-client", "dep:grammers-session", "dep:grammers-mtsender", "dep:tokio", "dep:tiny-skia", "dep:flate2", "dep:num-bigint", "dep:sha1", "dep:getrandom", "dep:vte"]
++native = ["dep:smithay", "dep:sha2", "dep:ring", "dep:gstreamer", "dep:gstreamer-app", "dep:gstreamer-video", "dep:gstreamer-allocators", "dep:lofty", "dep:ureq", "dep:libc", "dep:rustls", "dep:webpki-roots", "dep:mailparse", "dep:grammers-client", "dep:grammers-session", "dep:grammers-mtsender", "dep:tokio", "dep:tiny-skia", "dep:flate2", "dep:num-bigint", "dep:sha1", "dep:getrandom", "dep:vte"]
+ # Demo interattiva nel browser (WebAssembly), con file e media finti incorporati
+ web = ["slint/backend-winit", "slint/renderer-femtovg", "dep:wasm-bindgen", "dep:web-sys", "chrono/wasmbind"]
+ # Screenshot headless delle schermate
+@@ -76,6 +76,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
+ gstreamer = { version = "0.25", optional = true }
+ gstreamer-app = { version = "0.25", optional = true }
+ gstreamer-video = { version = "0.25", optional = true }
++gstreamer-allocators = { version = "0.25", optional = true }
+ lofty = { version = "0.25", optional = true }
+ wasm-bindgen = { version = "0.2", optional = true }
+ web-sys = { version = "0.3", optional = true, features = ["Window", "Navigator", "AudioContext", "BaseAudioContext", "AudioNode", "AudioParam", "AudioDestinationNode", "OscillatorNode", "OscillatorType", "GainNode", "AudioScheduledSourceNode"] }
+diff --git a/shell/src/ctl_files.rs b/shell/src/ctl_files.rs
+index a9d5afc..25fc4d2 100644
+--- a/shell/src/ctl_files.rs
++++ b/shell/src/ctl_files.rs
+@@ -417,7 +417,25 @@ fn ensure_player(ui: &AppWindow, st: &mut State) -> bool {
+     }
+     let weak = ui.as_weak();
+     let weak = std::sync::Mutex::new(weak);
+-    match Player::new(720, move |w, h, data| {
++    let weak2 = std::sync::Mutex::new(ui.as_weak());
++    // hardware decoded frames: shown straight from the GPU (hwvideo)
++    let on_dma = move |fr: crate::hwvideo::DmaFrame| {
++        let weak = weak2.lock().map(|g| g.clone()).ok();
++        let _ = slint::invoke_from_event_loop(move || {
++            let Some(ui) = weak.and_then(|w| w.upgrade()) else { return };
++            let f = ui.global::<Files>();
++            if f.get_viewer() != "video" {
++                return;
++            }
++            if let Some((tex, w, h)) = crate::hwvideo::gl::to_texture(&fr) {
++                // SAFETY: the texture belongs to the shell's GL context and
++                // lives for the whole run (hwvideo never deletes it)
++                let img = unsafe { slint::BorrowedOpenGLTextureBuilder::new_gl_2d_rgba_texture(tex, (w, h).into()).build() };
++                f.set_viewer_image(img);
++            }
++        });
++    };
++    match Player::with_hw(720, move |w, h, data| {
+         let weak = weak.lock().map(|g| g.clone()).ok();
+         let _ = slint::invoke_from_event_loop(move || {
+             let Some(ui) = weak.and_then(|w| w.upgrade()) else { return };
+@@ -426,7 +444,7 @@ fn ensure_player(ui: &AppWindow, st: &mut State) -> bool {
+                 f.set_viewer_image(Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&data, w, h)));
+             }
+         });
+-    }) {
++    }, on_dma) {
+         Ok(p) => {
+             st.fx.player = Some(p);
+             true
+diff --git a/shell/src/hwvideo.rs b/shell/src/hwvideo.rs
+new file mode 100644
+index 0000000..9f7d75c
+--- /dev/null
++++ b/shell/src/hwvideo.rs
+@@ -0,0 +1,485 @@
++//! Zero-copy hardware video.
++//!
++//! A stateful V4L2 decoder (Exynos MFC, Qualcomm Venus, ...) hands out its
++//! frames as NV12 dma-bufs. Instead of converting and scaling them on the CPU
++//! (videoconvert ! videoscale ! RGBA appsink), the frame is imported into the
++//! shell's own GL context with EGL_EXT_image_dma_buf_import and turned into
++//! RGBA by one draw on the GPU, into a texture that Slint shows as it is.
++//!
++//! Everything here is optional: any missing piece (no EGL, no external image
++//! extension, a frame in system memory, an unknown format) returns None and
++//! the player keeps its CPU path. Set CHEIP_HWVIDEO=0 to switch it off.
++
++use gstreamer as gst;
++use std::num::NonZeroU32;
++
++const NV12: u32 = 0x3231_564E; // DRM_FORMAT_NV12
++const NV21: u32 = 0x3132_564E; // DRM_FORMAT_NV21
++const MOD_INVALID: u64 = 0x00ff_ffff_ffff_ffff;
++
++/// Hardware video is wanted unless CHEIP_HWVIDEO=0
++pub fn enabled() -> bool {
++    !GPU_FAILED.load(std::sync::atomic::Ordering::Relaxed) && std::env::var("CHEIP_HWVIDEO").map(|v| v != "0").unwrap_or(true)
++}
++
++/// Set when the GPU import failed once: from then on the player asks for
++/// RGBA frames again (read from the streaming threads too)
++pub static GPU_FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
++
++/// A decoded frame still in the decoder's memory. The sample keeps the
++/// dma-bufs (and so the fds below) alive until the frame is dropped.
++pub struct DmaFrame {
++    pub w: i32,
++    pub h: i32,
++    pub fourcc: u32,
++    /// (fd, offset, stride) of the Y and the UV plane
++    pub planes: [(i32, u32, u32); 2],
++    _sample: gst::Sample,
++}
++
++/// The frame as dma-bufs, when the decoder gave dma-bufs in NV12/NV21
++pub fn frame_from_sample(sample: &gst::Sample) -> Option<DmaFrame> {
++    let caps = sample.caps()?;
++    let info = gstreamer_video::VideoInfo::from_caps(caps).ok()?;
++    let fourcc = match info.format() {
++        gstreamer_video::VideoFormat::Nv12 => NV12,
++        gstreamer_video::VideoFormat::Nv21 => NV21,
++        _ => return None,
++    };
++    let buf = sample.buffer()?;
++    let meta = buf.meta::<gstreamer_video::VideoMeta>();
++    let mut planes = [(0i32, 0u32, 0u32); 2];
++    for (p, slot) in planes.iter_mut().enumerate() {
++        let (off, stride) = match &meta {
++            Some(m) => (m.offset()[p], m.stride()[p]),
++            None => (info.offset()[p], info.stride()[p]),
++        };
++        // the memory holding this plane, and where the plane starts in it
++        let (range, skip) = buf.find_memory(off..off + 1)?;
++        let mem = buf.peek_memory(range.start);
++        let dma = mem.downcast_memory_ref::<gstreamer_allocators::DmaBufMemory>()?;
++        let fd = dma.fd();
++        *slot = (fd, (mem.offset() + skip) as u32, stride as u32);
++    }
++    Some(DmaFrame { w: info.width() as i32, h: info.height() as i32, fourcc, planes, _sample: sample.clone() })
++}
++
++/// GL side: lives on the UI thread, where the shell's context is current
++pub mod gl {
++    use super::*;
++    use std::cell::RefCell;
++    use std::ffi::{c_char, c_void, CStr};
++
++    #[allow(clippy::type_complexity)]
++    struct Fns {
++        dpy: unsafe extern "C" fn() -> usize,
++        ctx: unsafe extern "C" fn() -> usize,
++        create_image: unsafe extern "C" fn(usize, usize, u32, usize, *const i32) -> usize,
++        destroy_image: unsafe extern "C" fn(usize, usize) -> u32,
++        image_target: unsafe extern "C" fn(u32, usize),
++        gen_textures: unsafe extern "C" fn(i32, *mut u32),
++        bind_texture: unsafe extern "C" fn(u32, u32),
++        tex_parameteri: unsafe extern "C" fn(u32, u32, i32),
++        tex_image_2d: unsafe extern "C" fn(u32, i32, i32, i32, i32, i32, u32, u32, *const c_void),
++        get_integerv: unsafe extern "C" fn(u32, *mut i32),
++        active_texture: unsafe extern "C" fn(u32),
++        create_shader: unsafe extern "C" fn(u32) -> u32,
++        shader_source: unsafe extern "C" fn(u32, i32, *const *const c_char, *const i32),
++        compile_shader: unsafe extern "C" fn(u32),
++        get_shaderiv: unsafe extern "C" fn(u32, u32, *mut i32),
++        delete_shader: unsafe extern "C" fn(u32),
++        create_program: unsafe extern "C" fn() -> u32,
++        attach_shader: unsafe extern "C" fn(u32, u32),
++        link_program: unsafe extern "C" fn(u32),
++        get_programiv: unsafe extern "C" fn(u32, u32, *mut i32),
++        use_program: unsafe extern "C" fn(u32),
++        get_uniform_location: unsafe extern "C" fn(u32, *const c_char) -> i32,
++        uniform1i: unsafe extern "C" fn(i32, i32),
++        gen_framebuffers: unsafe extern "C" fn(i32, *mut u32),
++        bind_framebuffer: unsafe extern "C" fn(u32, u32),
++        framebuffer_texture_2d: unsafe extern "C" fn(u32, u32, u32, u32, i32),
++        check_framebuffer_status: unsafe extern "C" fn(u32) -> u32,
++        viewport: unsafe extern "C" fn(i32, i32, i32, i32),
++        draw_arrays: unsafe extern "C" fn(u32, i32, i32),
++        is_enabled: unsafe extern "C" fn(u32) -> u8,
++        enable: unsafe extern "C" fn(u32),
++        disable: unsafe extern "C" fn(u32),
++        gen_vertex_arrays: unsafe extern "C" fn(i32, *mut u32),
++        bind_vertex_array: unsafe extern "C" fn(u32),
++        get_error: unsafe extern "C" fn() -> u32,
++    }
++
++    fn sym(lib: &CStr, name: &CStr) -> usize {
++        // SAFETY: dlopen/dlsym with valid NUL-terminated names; a null
++        // handle or symbol is reported as 0
++        unsafe {
++            let h = libc::dlopen(lib.as_ptr(), libc::RTLD_NOW | libc::RTLD_GLOBAL);
++            if h.is_null() {
++                return 0;
++            }
++            libc::dlsym(h, name.as_ptr()) as usize
++        }
++    }
++
++    fn fns() -> Option<&'static Fns> {
++        use std::sync::OnceLock;
++        static F: OnceLock<Option<Fns>> = OnceLock::new();
++        F.get_or_init(|| {
++            let egl = c"libEGL.so.1";
++            let gles = c"libGLESv2.so.2";
++            let gpa = sym(egl, c"eglGetProcAddress");
++            if gpa == 0 {
++                return None;
++            }
++            // SAFETY: eglGetProcAddress has this signature
++            let gpa: unsafe extern "C" fn(*const c_char) -> usize = unsafe { std::mem::transmute(gpa) };
++            // SAFETY: valid NUL-terminated name
++            let ext = |n: &CStr| unsafe { gpa(n.as_ptr()) };
++            let gl = |n: &CStr| {
++                let p = sym(gles, n);
++                if p != 0 { p } else { ext(n) }
++            };
++            let v = [
++                sym(egl, c"eglGetCurrentDisplay"),
++                sym(egl, c"eglGetCurrentContext"),
++                ext(c"eglCreateImageKHR"),
++                ext(c"eglDestroyImageKHR"),
++                ext(c"glEGLImageTargetTexture2DOES"),
++                gl(c"glGenTextures"),
++                gl(c"glBindTexture"),
++                gl(c"glTexParameteri"),
++                gl(c"glTexImage2D"),
++                gl(c"glGetIntegerv"),
++                gl(c"glActiveTexture"),
++                gl(c"glCreateShader"),
++                gl(c"glShaderSource"),
++                gl(c"glCompileShader"),
++                gl(c"glGetShaderiv"),
++                gl(c"glDeleteShader"),
++                gl(c"glCreateProgram"),
++                gl(c"glAttachShader"),
++                gl(c"glLinkProgram"),
++                gl(c"glGetProgramiv"),
++                gl(c"glUseProgram"),
++                gl(c"glGetUniformLocation"),
++                gl(c"glUniform1i"),
++                gl(c"glGenFramebuffers"),
++                gl(c"glBindFramebuffer"),
++                gl(c"glFramebufferTexture2D"),
++                gl(c"glCheckFramebufferStatus"),
++                gl(c"glViewport"),
++                gl(c"glDrawArrays"),
++                gl(c"glIsEnabled"),
++                gl(c"glEnable"),
++                gl(c"glDisable"),
++                gl(c"glGenVertexArrays"),
++                gl(c"glBindVertexArray"),
++                gl(c"glGetError"),
++            ];
++            if v.iter().any(|p| *p == 0) {
++                return None;
++            }
++            // SAFETY: every pointer above was found and has the GL/EGL
++            // signature written in Fns
++            unsafe {
++                use std::mem::transmute as t;
++                Some(Fns {
++                    dpy: t(v[0]),
++                    ctx: t(v[1]),
++                    create_image: t(v[2]),
++                    destroy_image: t(v[3]),
++                    image_target: t(v[4]),
++                    gen_textures: t(v[5]),
++                    bind_texture: t(v[6]),
++                    tex_parameteri: t(v[7]),
++                    tex_image_2d: t(v[8]),
++                    get_integerv: t(v[9]),
++                    active_texture: t(v[10]),
++                    create_shader: t(v[11]),
++                    shader_source: t(v[12]),
++                    compile_shader: t(v[13]),
++                    get_shaderiv: t(v[14]),
++                    delete_shader: t(v[15]),
++                    create_program: t(v[16]),
++                    attach_shader: t(v[17]),
++                    link_program: t(v[18]),
++                    get_programiv: t(v[19]),
++                    use_program: t(v[20]),
++                    get_uniform_location: t(v[21]),
++                    uniform1i: t(v[22]),
++                    gen_framebuffers: t(v[23]),
++                    bind_framebuffer: t(v[24]),
++                    framebuffer_texture_2d: t(v[25]),
++                    check_framebuffer_status: t(v[26]),
++                    viewport: t(v[27]),
++                    draw_arrays: t(v[28]),
++                    is_enabled: t(v[29]),
++                    enable: t(v[30]),
++                    disable: t(v[31]),
++                    gen_vertex_arrays: t(v[32]),
++                    bind_vertex_array: t(v[33]),
++                    get_error: t(v[34]),
++                })
++            }
++        })
++        .as_ref()
++    }
++
++    // GL / EGL enums used below
++    const TEXTURE_2D: u32 = 0x0DE1;
++    const TEXTURE_EXTERNAL_OES: u32 = 0x8D65;
++    const TEXTURE_BINDING_2D: u32 = 0x8069;
++    const TEXTURE_BINDING_EXTERNAL_OES: u32 = 0x8D67;
++    const TEXTURE0: u32 = 0x84C0;
++    const ACTIVE_TEXTURE: u32 = 0x84E0;
++    const FRAMEBUFFER: u32 = 0x8D40;
++    const FRAMEBUFFER_BINDING: u32 = 0x8CA6;
++    const FRAMEBUFFER_COMPLETE: u32 = 0x8CD5;
++    const COLOR_ATTACHMENT0: u32 = 0x8CE0;
++    const CURRENT_PROGRAM: u32 = 0x8B8D;
++    const VIEWPORT: u32 = 0x0BA2;
++    const VERTEX_ARRAY_BINDING: u32 = 0x85B5;
++    const RGBA: u32 = 0x1908;
++    const UNSIGNED_BYTE: u32 = 0x1401;
++    const TRIANGLES: u32 = 0x0004;
++    const VERTEX_SHADER: u32 = 0x8B31;
++    const FRAGMENT_SHADER: u32 = 0x8B30;
++    const COMPILE_STATUS: u32 = 0x8B81;
++    const LINK_STATUS: u32 = 0x8B82;
++    const MIN_FILTER: u32 = 0x2801;
++    const MAG_FILTER: u32 = 0x2800;
++    const WRAP_S: u32 = 0x2802;
++    const WRAP_T: u32 = 0x2803;
++    const LINEAR: i32 = 0x2601;
++    const CLAMP_TO_EDGE: i32 = 0x812F;
++    /// state Skia may have on, switched off for our draw and back after
++    const CAPS: [u32; 5] = [0x0BE2 /* BLEND */, 0x0C11 /* SCISSOR */, 0x0B71 /* DEPTH */, 0x0B90 /* STENCIL */, 0x0B44 /* CULL */];
++
++    const VS: &CStr = c"#version 300 es
++out vec2 uv;
++void main() {
++    vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
++    uv = p;
++    gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
++}
++";
++    const FS: &CStr = c"#version 300 es
++#extension GL_OES_EGL_image_external_essl3 : require
++precision mediump float;
++uniform samplerExternalOES tex;
++in vec2 uv;
++out vec4 color;
++void main() {
++    color = vec4(texture(tex, uv).rgb, 1.0);
++}
++";
++
++    struct Img {
++        key: (u64, u32), // (dma-buf inode, Y offset)
++        image: usize,
++    }
++
++    struct Conv {
++        prog: u32,
++        loc: i32,
++        vao: u32,
++        fbo: u32,
++        ext: u32,
++        /// two targets used in turn: a new texture id every frame makes
++        /// Slint see a new image and repaint
++        outs: [NonZeroU32; 2],
++        sizes: [(i32, i32); 2],
++        idx: usize,
++        cache: Vec<Img>,
++    }
++
++    thread_local! {
++        static CONV: RefCell<Option<Conv>> = const { RefCell::new(None) };
++        static BROKEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
++    }
++
++    fn inode(fd: i32) -> Option<u64> {
++        // SAFETY: fstat on a valid fd fills `st`
++        unsafe {
++            let mut st: libc::stat = std::mem::zeroed();
++            (libc::fstat(fd, &mut st) == 0).then_some(st.st_ino as u64)
++        }
++    }
++
++    unsafe fn shader(f: &Fns, kind: u32, src: &CStr) -> u32 {
++        let s = (f.create_shader)(kind);
++        let p = src.as_ptr();
++        (f.shader_source)(s, 1, &p, std::ptr::null());
++        (f.compile_shader)(s);
++        let mut ok = 0;
++        (f.get_shaderiv)(s, COMPILE_STATUS, &mut ok);
++        if ok == 0 {
++            (f.delete_shader)(s);
++            return 0;
++        }
++        s
++    }
++
++    /// Program, VAO, FBO and the two textures, once per process
++    unsafe fn setup(f: &Fns) -> Option<Conv> {
++        let vs = shader(f, VERTEX_SHADER, VS);
++        let fs = shader(f, FRAGMENT_SHADER, FS);
++        if vs == 0 || fs == 0 {
++            return None;
++        }
++        let prog = (f.create_program)();
++        (f.attach_shader)(prog, vs);
++        (f.attach_shader)(prog, fs);
++        (f.link_program)(prog);
++        (f.delete_shader)(vs);
++        (f.delete_shader)(fs);
++        let mut ok = 0;
++        (f.get_programiv)(prog, LINK_STATUS, &mut ok);
++        if ok == 0 {
++            return None;
++        }
++        let loc = (f.get_uniform_location)(prog, c"tex".as_ptr());
++        let mut ids = [0u32; 3];
++        (f.gen_textures)(3, ids.as_mut_ptr());
++        let mut vao = 0;
++        (f.gen_vertex_arrays)(1, &mut vao);
++        let mut fbo = 0;
++        (f.gen_framebuffers)(1, &mut fbo);
++        Some(Conv { prog, loc, vao, fbo, ext: ids[0], outs: [NonZeroU32::new(ids[1])?, NonZeroU32::new(ids[2])?], sizes: [(0, 0); 2], idx: 0, cache: Vec::new() })
++    }
++
++    unsafe fn image_for(f: &Fns, c: &mut Conv, fr: &DmaFrame) -> Option<usize> {
++        let key = (inode(fr.planes[0].0)?, fr.planes[0].1);
++        if let Some(i) = c.cache.iter().find(|i| i.key == key) {
++            return Some(i.image);
++        }
++        let (y, uv) = (fr.planes[0], fr.planes[1]);
++        let attrs = [
++            0x3057, fr.w, // EGL_WIDTH
++            0x3056, fr.h, // EGL_HEIGHT
++            0x3271, fr.fourcc as i32, // EGL_LINUX_DRM_FOURCC_EXT
++            0x3272, y.0, 0x3273, y.1 as i32, 0x3274, y.2 as i32, // PLANE0 FD/OFFSET/PITCH
++            0x3275, uv.0, 0x3276, uv.1 as i32, 0x3277, uv.2 as i32, // PLANE1 FD/OFFSET/PITCH
++            // EGL_YUV_COLOR_SPACE_HINT_EXT: BT.709 for HD, BT.601 for SD
++            0x327B, if fr.h >= 720 { 0x3280 } else { 0x327F },
++            0x327C, 0x3283, // EGL_SAMPLE_RANGE_HINT_EXT = EGL_YUV_NARROW_RANGE_EXT
++            0x3038, // EGL_NONE
++        ];
++        let _ = MOD_INVALID; // MFC buffers are linear: no modifier is passed
++        let image = (f.create_image)((f.dpy)(), 0, 0x3270, 0, attrs.as_ptr()); // EGL_LINUX_DMA_BUF_EXT
++        if image == 0 {
++            return None;
++        }
++        // decoders cycle through a small pool: 12 images cover it
++        if c.cache.len() >= 12 {
++            let old = c.cache.remove(0);
++            (f.destroy_image)((f.dpy)(), old.image);
++        }
++        c.cache.push(Img { key, image });
++        Some(image)
++    }
++
++    /// The frame as an RGBA texture of the shell's context, for
++    /// slint::BorrowedOpenGLTextureBuilder (the texture id stays the same
++    /// for the whole run, only its contents change)
++    pub fn to_texture(fr: &DmaFrame) -> Option<(NonZeroU32, u32, u32)> {
++        if BROKEN.with(|b| b.get()) {
++            return None;
++        }
++        let f = fns()?;
++        // SAFETY: GL calls on the UI thread with the shell's context
++        // current (checked); every bit of state touched is saved first and
++        // put back after, as Skia/FemtoVG cache bindings
++        let r = unsafe {
++            if (f.ctx)() == 0 {
++                return None;
++            }
++            CONV.with(|cell| {
++                let mut cell = cell.borrow_mut();
++                if cell.is_none() {
++                    *cell = setup(f);
++                }
++                let c = cell.as_mut()?;
++                let image = image_for(f, c, fr)?;
++
++                let mut s_fbo = 0;
++                let mut s_prog = 0;
++                let mut s_vp = [0i32; 4];
++                let mut s_active = 0;
++                let mut s_tex2d = 0;
++                let mut s_texext = 0;
++                let mut s_vao = 0;
++                (f.get_integerv)(FRAMEBUFFER_BINDING, &mut s_fbo);
++                (f.get_integerv)(CURRENT_PROGRAM, &mut s_prog);
++                (f.get_integerv)(VIEWPORT, s_vp.as_mut_ptr());
++                (f.get_integerv)(ACTIVE_TEXTURE, &mut s_active);
++                (f.active_texture)(TEXTURE0);
++                (f.get_integerv)(TEXTURE_BINDING_2D, &mut s_tex2d);
++                (f.get_integerv)(TEXTURE_BINDING_EXTERNAL_OES, &mut s_texext);
++                (f.get_integerv)(VERTEX_ARRAY_BINDING, &mut s_vao);
++                let caps_on: Vec<bool> = CAPS.iter().map(|&cap| (f.is_enabled)(cap) != 0).collect();
++
++                // the RGBA target of this frame, reallocated only when the size changes
++                c.idx ^= 1;
++                let out = c.outs[c.idx];
++                (f.bind_texture)(TEXTURE_2D, out.get());
++                if c.sizes[c.idx] != (fr.w, fr.h) {
++                    (f.tex_image_2d)(TEXTURE_2D, 0, RGBA as i32, fr.w, fr.h, 0, RGBA, UNSIGNED_BYTE, std::ptr::null());
++                    (f.tex_parameteri)(TEXTURE_2D, MIN_FILTER, LINEAR);
++                    (f.tex_parameteri)(TEXTURE_2D, MAG_FILTER, LINEAR);
++                    (f.tex_parameteri)(TEXTURE_2D, WRAP_S, CLAMP_TO_EDGE);
++                    (f.tex_parameteri)(TEXTURE_2D, WRAP_T, CLAMP_TO_EDGE);
++                    c.sizes[c.idx] = (fr.w, fr.h);
++                }
++                (f.bind_framebuffer)(FRAMEBUFFER, c.fbo);
++                (f.framebuffer_texture_2d)(FRAMEBUFFER, COLOR_ATTACHMENT0, TEXTURE_2D, out.get(), 0);
++                let ok = (f.check_framebuffer_status)(FRAMEBUFFER) == FRAMEBUFFER_COMPLETE;
++                if ok {
++                    (f.bind_texture)(TEXTURE_EXTERNAL_OES, c.ext);
++                    (f.tex_parameteri)(TEXTURE_EXTERNAL_OES, MIN_FILTER, LINEAR);
++                    (f.tex_parameteri)(TEXTURE_EXTERNAL_OES, MAG_FILTER, LINEAR);
++                    (f.image_target)(TEXTURE_EXTERNAL_OES, image);
++                    (f.bind_framebuffer)(FRAMEBUFFER, c.fbo);
++                    (f.viewport)(0, 0, fr.w, fr.h);
++                    for &cap in &CAPS {
++                        (f.disable)(cap);
++                    }
++                    (f.use_program)(c.prog);
++                    (f.uniform1i)(c.loc, 0);
++                    (f.bind_vertex_array)(c.vao);
++                    (f.draw_arrays)(TRIANGLES, 0, 3);
++                }
++
++                // put everything back as the renderer left it
++                (f.bind_vertex_array)(s_vao as u32);
++                (f.use_program)(s_prog as u32);
++                (f.bind_framebuffer)(FRAMEBUFFER, s_fbo as u32);
++                (f.viewport)(s_vp[0], s_vp[1], s_vp[2], s_vp[3]);
++                (f.bind_texture)(TEXTURE_EXTERNAL_OES, s_texext as u32);
++                (f.bind_texture)(TEXTURE_2D, s_tex2d as u32);
++                (f.active_texture)(s_active as u32);
++                for (&cap, &on) in CAPS.iter().zip(&caps_on) {
++                    if on {
++                        (f.enable)(cap);
++                    }
++                }
++                let err = (f.get_error)();
++                (ok && err == 0).then_some((out, fr.w as u32, fr.h as u32))
++            })
++        };
++        if r.is_none() {
++            // one failure (no external images, a GL error) turns the GPU
++            // path off for the run: the player goes back to RGBA frames
++            BROKEN.with(|b| b.set(true));
++            super::GPU_FAILED.store(true, std::sync::atomic::Ordering::Relaxed);
++            eprintln!("hwvideo: GPU import failed, using the CPU path");
++        }
++        r
++    }
++
++    /// Whether the GPU path has failed in this run (the player then asks
++    /// GStreamer for RGBA frames again)
++    pub fn broken() -> bool {
++        BROKEN.with(|b| b.get())
++    }
++}
+diff --git a/shell/src/lib.rs b/shell/src/lib.rs
+index 27e3e24..66dce7d 100644
+--- a/shell/src/lib.rs
++++ b/shell/src/lib.rs
+@@ -64,6 +64,8 @@ pub mod media;
+ pub mod modem;
+ pub mod voice;
+ pub mod player;
++#[cfg(feature = "native")]
++pub mod hwvideo;
+ pub mod i18n;
+ pub mod perms;
+ pub mod store;
+diff --git a/shell/src/media.rs b/shell/src/media.rs
+index b8dfcfd..a1025b9 100644
+--- a/shell/src/media.rs
++++ b/shell/src/media.rs
+@@ -190,6 +190,10 @@ pub fn video_branch(width: Option<u32>) -> Result<(gst::Bin, gst_app::AppSink),
+ pub fn sample_rgba(sample: &gst::Sample) -> Option<(u32, u32, Vec<u8>)> {
+     let caps = sample.caps()?;
+     let info = gstreamer_video::VideoInfo::from_caps(caps).ok()?;
++    // only RGBA rows are copied here (a hardware NV12 frame goes to hwvideo)
++    if info.format() != gstreamer_video::VideoFormat::Rgba {
++        return None;
++    }
+     let buf = sample.buffer()?;
+     let map = buf.map_readable().ok()?;
+     let (w, h) = (info.width(), info.height());
+diff --git a/shell/src/player.rs b/shell/src/player.rs
+index c7232da..c12d6e6 100644
+--- a/shell/src/player.rs
++++ b/shell/src/player.rs
+@@ -100,7 +100,10 @@ use std::path::Path;
+ 
+ pub struct Player {
+     playbin: gst::Element,
+-    _sink: gst_app::AppSink,
++    sink: gst_app::AppSink,
++    /// the app sink's caps for decoded RGBA frames, set again for every
++    /// new file (a hardware decoder switches them to NV12 dma-bufs)
++    rgba: gst::Caps,
+     playing: bool,
+ }
+ 
+@@ -127,6 +130,24 @@ pub fn set_media_gain(g: f32) {
+ 
+ impl Player {
+     pub fn new<F>(max_width: u32, on_frame: F) -> Result<Self, String>
++    where
++        F: Fn(u32, u32, Vec<u8>) + Send + Sync + 'static,
++    {
++        Self::build(max_width, on_frame, None)
++    }
++
++    /// Like `new`, and frames of a hardware decoder (V4L2: Exynos MFC,
++    /// Venus...) come to `on_dma` as dma-bufs for the GPU, with no copy
++    pub fn with_hw<F, G>(max_width: u32, on_frame: F, on_dma: G) -> Result<Self, String>
++    where
++        F: Fn(u32, u32, Vec<u8>) + Send + Sync + 'static,
++        G: Fn(crate::hwvideo::DmaFrame) + Send + Sync + 'static,
++    {
++        Self::build(max_width, on_frame, Some(Box::new(on_dma)))
++    }
++
++    #[allow(clippy::type_complexity)]
++    fn build<F>(max_width: u32, on_frame: F, on_dma: Option<Box<dyn Fn(crate::hwvideo::DmaFrame) + Send + Sync>>) -> Result<Self, String>
+     where
+         F: Fn(u32, u32, Vec<u8>) + Send + Sync + 'static,
+     {
+@@ -136,17 +157,38 @@ impl Player {
+         let playbin = gst::ElementFactory::make("playbin").build().map_err(|e| e.to_string())?;
+         let (bin, sink) = media::video_branch(None)?;
+         // Il limite di larghezza lo mette videoscale tramite le caps dell'appsink
+-        sink.set_caps(Some(
+-            &gst::Caps::builder("video/x-raw")
+-                .field("format", "RGBA")
+-                .field("pixel-aspect-ratio", gst::Fraction::new(1, 1))
+-                .field("width", gst::IntRange::new(16, max_width as i32))
+-                .build(),
+-        ));
++        let rgba = gst::Caps::builder("video/x-raw")
++            .field("format", "RGBA")
++            .field("pixel-aspect-ratio", gst::Fraction::new(1, 1))
++            .field("width", gst::IntRange::new(16, max_width as i32))
++            .build();
++        sink.set_caps(Some(&rgba));
++        // A V4L2 hardware decoder gives NV12 in dma-bufs: the sink then takes
++        // them as they are (videoconvert/videoscale stay in passthrough) and
++        // the GPU does the colour conversion and the scaling
++        if on_dma.is_some() && crate::hwvideo::enabled() {
++            let s2 = sink.clone();
++            let nv = gst::Caps::builder("video/x-raw").field("format", gst::List::new(["NV12", "NV21"])).build();
++            playbin.connect("element-setup", false, move |args| {
++                if let Ok(el) = args[1].get::<gst::Element>() {
++                    let name = el.factory().map(|f| f.name().to_string()).unwrap_or_default();
++                    if name.starts_with("v4l2") && name.ends_with("dec") && crate::hwvideo::enabled() {
++                        s2.set_caps(Some(&nv));
++                    }
++                }
++                None
++            });
++        }
+         sink.set_callbacks(
+             gst_app::AppSinkCallbacks::builder()
+                 .new_sample(move |s| {
+                     let sample = s.pull_sample().map_err(|_| gst::FlowError::Eos)?;
++                    if let Some(cb) = &on_dma {
++                        if let Some(fr) = crate::hwvideo::frame_from_sample(&sample) {
++                            cb(fr);
++                            return Ok(gst::FlowSuccess::Ok);
++                        }
++                    }
+                     if let Some((w, h, data)) = media::sample_rgba(&sample) {
+                         on_frame(w, h, data);
+                     }
+@@ -162,12 +204,13 @@ impl Player {
+         }
+         playbin.set_property("volume", gain());
+         PLAYBINS.lock().unwrap_or_else(|e| e.into_inner()).push(playbin.downgrade());
+-        Ok(Player { playbin, _sink: sink, playing: false })
++        Ok(Player { playbin, sink, rgba, playing: false })
+     }
+ 
+     pub fn load(&mut self, path: &Path) -> Result<(), String> {
+         let uri = media::file_uri(path).ok_or("percorso non valido")?;
+         let _ = self.playbin.set_state(gst::State::Null);
++        self.sink.set_caps(Some(&self.rgba));
+         self.playbin.set_property("uri", &uri);
+         self.playbin.set_state(gst::State::Playing).map_err(|e| e.to_string())?;
+         self.playing = true;
+@@ -177,6 +220,7 @@ impl Player {
+     /// A stream or a podcast episode on the network (http, https)
+     pub fn load_uri(&mut self, uri: &str) -> Result<(), String> {
+         let _ = self.playbin.set_state(gst::State::Null);
++        self.sink.set_caps(Some(&self.rgba));
+         self.playbin.set_property("uri", uri);
+         self.playbin.set_state(gst::State::Playing).map_err(|e| e.to_string())?;
+         self.playing = true;
+-- 
+2.47.3
+

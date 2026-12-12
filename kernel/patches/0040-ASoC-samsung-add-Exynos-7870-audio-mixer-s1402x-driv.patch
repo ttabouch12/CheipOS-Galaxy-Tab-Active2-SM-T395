@@ -1,0 +1,407 @@
+From b285617826d37e53c9ffa7d22d59a1000ed82f64 Mon Sep 17 00:00:00 2001
+From: gta2 <b@b>
+Date: Sat, 12 Dec 2026 16:15:23 +0000
+Subject: [PATCH 40/43] ASoC: samsung: add Exynos 7870 audio mixer (s1402x)
+ driver
+
+---
+ sound/soc/samsung/Kconfig               |   7 +
+ sound/soc/samsung/Makefile              |   2 +
+ sound/soc/samsung/exynos7870-audmixer.c | 359 ++++++++++++++++++++++++
+ 3 files changed, 368 insertions(+)
+ create mode 100644 sound/soc/samsung/exynos7870-audmixer.c
+
+diff --git a/sound/soc/samsung/Kconfig b/sound/soc/samsung/Kconfig
+index ec7204f57..0d6dcd86d 100644
+--- a/sound/soc/samsung/Kconfig
++++ b/sound/soc/samsung/Kconfig
+@@ -148,4 +148,11 @@ config SND_SOC_SAMSUNG_MIDAS_WM1811
+ 	help
+ 	  Say Y if you want to add support for SoC audio on the Midas boards.
+ 
++config SND_SOC_EXYNOS7870_AUDMIXER
++	tristate "Exynos 7870 audio mixer (s1402x)"
++	depends on SND_SOC_SAMSUNG
++	select REGMAP_MMIO
++	help
++	  The audio mixer between the I2S controller and the codec on Exynos 7870.
++
+ endif #SND_SOC_SAMSUNG
+diff --git a/sound/soc/samsung/Makefile b/sound/soc/samsung/Makefile
+index 8d5f09147..3ae8a8d1c 100644
+--- a/sound/soc/samsung/Makefile
++++ b/sound/soc/samsung/Makefile
+@@ -42,3 +42,5 @@ obj-$(CONFIG_SND_SOC_ARNDALE) += snd-soc-arndale.o
+ obj-$(CONFIG_SND_SOC_SAMSUNG_TM2_WM5110) += snd-soc-tm2-wm5110.o
+ obj-$(CONFIG_SND_SOC_SAMSUNG_ARIES_WM8994) += snd-soc-aries-wm8994.o
+ obj-$(CONFIG_SND_SOC_SAMSUNG_MIDAS_WM1811) += snd-soc-midas-wm1811.o
++
++obj-$(CONFIG_SND_SOC_EXYNOS7870_AUDMIXER) += exynos7870-audmixer.o
+diff --git a/sound/soc/samsung/exynos7870-audmixer.c b/sound/soc/samsung/exynos7870-audmixer.c
+new file mode 100644
+index 000000000..1d8477e1b
+--- /dev/null
++++ b/sound/soc/samsung/exynos7870-audmixer.c
+@@ -0,0 +1,359 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Exynos 7870 audio mixer (Samsung "s1402x", SRC1402X on APB).
++ *
++ * Sits between the AP's I2S0 and the COD3026X codec: the AP drives the mixer
++ * input 1, the mixer's output feeds the codec. Register sequence taken from
++ * the Samsung vendor driver sound/soc/codecs/exynos-audmixer.c (3.18,
++ * audmixer_init_mixer, audmixer_reset_data, audmixer_hw_params).
++ *
++ * Registered as an ASoC component without DAIs: the machine (simple card)
++ * lists it as an aux device; it only has to be configured and clocked
++ * while audio runs.
++ */
++#include <linux/bits.h>
++#include <linux/clk.h>
++#include <linux/delay.h>
++#include <linux/io.h>
++#include <linux/module.h>
++#include <linux/mod_devicetable.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
++#include <linux/pm_runtime.h>
++#include <linux/regmap.h>
++#include <sound/pcm_params.h>
++#include <sound/soc.h>
++
++/* vendor numbers registers by index, offset = index * 4 (APB) */
++#define R(n)			((n) * 4)
++#define AMIX_SOFT_RSTB		R(0x00)
++#define AMIX_IN1_CTL2		R(0x02)
++#define AMIX_IN2_CTL2		R(0x05)
++#define AMIX_IN3_CTL1		R(0x07)
++#define AMIX_IN3_CTL2		R(0x08)
++#define AMIX_IN3_CTL3		R(0x09)
++#define AMIX_HQ_CTL		R(0x0a)
++#define AMIX_SLOT_L		R(0x0b)
++#define AMIX_SLOT_R		R(0x0c)
++#define AMIX_RMIX_CTL		R(0x0d)
++#define AMIX_TSLOT		R(0x0e)
++#define AMIX_DIG_EN		R(0x0f)
++#define AMIX_DMIX1		R(0x10)
++#define AMIX_DMIX2		R(0x11)
++#define AMIX_DOUTMX1		R(0x16)
++#define AMIX_DOUTMX2		R(0x17)
++#define AMIX_INAMP_CTL		R(0x18)
++#define AMIX_OUTAP1_CTL		R(0x19)
++#define AMIX_OUTCP1_CTL		R(0x1a)
++#define AMIX_MAX		R(0x72)
++
++#define SOFT_RSTB_DATA		BIT(1)
++#define SOFT_RSTB_SYS		BIT(0)
++
++#define INCTL1_MASTER_SHIFT	4
++#define INCTL1_MPCM_SLOT_SHIFT	2
++#define INCTL1_I2S_PCM_SHIFT	0
++#define INCTL2_I2S_XFS_SHIFT	5
++#define INCTL2_I2S_XFS_MASK	(0x3 << INCTL2_I2S_XFS_SHIFT)
++#define INCTL2_LRCK_POL_SHIFT	4
++#define INCTL2_I2S_DF_SHIFT	2
++#define INCTL2_I2S_DL_SHIFT	0
++#define INCTL2_I2S_DL_MASK	(0x3 << INCTL2_I2S_DL_SHIFT)
++#define INCTL3_PCM_DAD_SHIFT	5
++#define INCTL3_PCM_DF_SHIFT	0
++#define HQ_CTL_MCKO_EN		BIT(2)
++#define HQ_CTL_BCK4_MODE	BIT(1)
++#define DIG_EN_MIX_EN		BIT(3)
++#define INAMP_BCK_POL_SHIFT	7
++#define INAMP_LRCLK_POL_SHIFT	6
++#define INAMP_I2S_XFS_SHIFT	2
++#define INAMP_I2S_DL_SHIFT	0
++#define OUTAMP_LRCLK_POL_SHIFT	7
++#define OUTAMP_BCK_POL_SHIFT	6
++#define OUTAMP_I2S_DL_SHIFT	4
++#define OUTAMP_I2S_XFS_SHIFT	0
++
++/* field values (vendor exynos-audmixer-regs.h) */
++#define MIXER_SLAVE		0
++#define MPCM_SLOT_32BCK		1
++#define I2S_PCM_MODE_I2S	0
++#define I2S_XFS_32FS		0
++#define I2S_XFS_64FS		2
++#define LRCLK_POL_LEFT		0
++#define BCK_POL_NORMAL		0
++#define I2S_DF_I2S		0
++#define I2S_DL_16BIT		0
++#define I2S_DL_24BIT		3
++#define AMP_I2S_DL_16BIT	0
++#define AMP_I2S_DL_24BIT	2
++#define PCM_DAD_0BCK		1
++#define PCM_DF_SHORT_FRAME	4
++#define SLOT_SEL_1ST_SLOT	1
++#define SLOT_SEL_2ND_SLOT	2
++#define TSLOT_USED_2		1
++
++/* vendor AUDMIXER_SYS_CLK_FREQ_48KHZ / _192KHZ */
++#define SYS_CLK_48K		(24576000U + 100)
++#define SYS_CLK_192K		(49152000U + 100)
++
++struct amix {
++	struct device *dev;
++	struct regmap *map;
++	struct clk *dout;
++	struct clk *aclk;
++	void __iomem *alive;	/* PMU ALIVE register, optional */
++	u32 alive_bit;
++	bool alive_high;
++	bool bck4_mcko;
++};
++
++static const struct reg_default amix_defaults[] = {
++	{ AMIX_RMIX_CTL, 0x04 },
++	{ AMIX_DMIX1, 0x00 },
++	{ AMIX_DMIX2, 0x00 },
++	{ AMIX_DOUTMX1, 0x00 },
++	{ AMIX_DOUTMX2, 0x00 },
++};
++
++static const struct regmap_config amix_regmap = {
++	.reg_bits = 32,
++	.val_bits = 32,
++	.reg_stride = 4,
++	.max_register = AMIX_MAX,
++	.cache_type = REGCACHE_NONE,
++};
++
++/* vendor audmixer_power_on: PMU ALIVE bit (active low on this board) */
++static void amix_alive(struct amix *a, bool on)
++{
++	bool set = a->alive_high ? on : !on;
++	u32 v;
++
++	if (!a->alive)
++		return;
++	v = readl(a->alive);
++	v = set ? v | BIT(a->alive_bit) : v & ~BIT(a->alive_bit);
++	writel(v, a->alive);
++}
++
++/* vendor audmixer_reset_data: flush the data path after a change */
++static void amix_reset_data(struct amix *a)
++{
++	regmap_update_bits(a->map, AMIX_SOFT_RSTB, SOFT_RSTB_DATA, 0);
++	regmap_update_bits(a->map, AMIX_SOFT_RSTB, SOFT_RSTB_DATA, SOFT_RSTB_DATA);
++}
++
++/* vendor audmixer_reset_sys_data + audmixer_init_mixer, same order and values */
++static void amix_init(struct amix *a)
++{
++	int i;
++
++	regmap_write(a->map, AMIX_SOFT_RSTB, 0);
++	usleep_range(1000, 1500);
++	regmap_write(a->map, AMIX_SOFT_RSTB, SOFT_RSTB_DATA | SOFT_RSTB_SYS);
++	usleep_range(1000, 1500);
++
++	for (i = 0; i < ARRAY_SIZE(amix_defaults); i++)
++		regmap_write(a->map, amix_defaults[i].reg, amix_defaults[i].def);
++
++	/* AP (I2S0) and CP inputs: I2S, 32 fs, 16 bit */
++	regmap_write(a->map, AMIX_IN1_CTL2,
++		     I2S_XFS_32FS << INCTL2_I2S_XFS_SHIFT | LRCLK_POL_LEFT << INCTL2_LRCK_POL_SHIFT |
++		     I2S_DF_I2S << INCTL2_I2S_DF_SHIFT | I2S_DL_16BIT << INCTL2_I2S_DL_SHIFT);
++	regmap_write(a->map, AMIX_IN2_CTL2,
++		     I2S_XFS_32FS << INCTL2_I2S_XFS_SHIFT | LRCLK_POL_LEFT << INCTL2_LRCK_POL_SHIFT |
++		     I2S_DF_I2S << INCTL2_I2S_DF_SHIFT | I2S_DL_16BIT << INCTL2_I2S_DL_SHIFT);
++	/* BT input */
++	regmap_write(a->map, AMIX_IN3_CTL1,
++		     MIXER_SLAVE << INCTL1_MASTER_SHIFT | MPCM_SLOT_32BCK << INCTL1_MPCM_SLOT_SHIFT |
++		     I2S_PCM_MODE_I2S << INCTL1_I2S_PCM_SHIFT);
++	regmap_write(a->map, AMIX_IN3_CTL2,
++		     I2S_XFS_32FS << INCTL2_I2S_XFS_SHIFT | LRCLK_POL_LEFT << INCTL2_LRCK_POL_SHIFT |
++		     I2S_DF_I2S << INCTL2_I2S_DF_SHIFT | I2S_DL_16BIT << INCTL2_I2S_DL_SHIFT);
++	regmap_write(a->map, AMIX_IN3_CTL3,
++		     PCM_DAD_0BCK << INCTL3_PCM_DAD_SHIFT | PCM_DF_SHORT_FRAME << INCTL3_PCM_DF_SHIFT);
++	regmap_write(a->map, AMIX_SLOT_L, SLOT_SEL_1ST_SLOT);
++	regmap_write(a->map, AMIX_SLOT_R, SLOT_SEL_2ND_SLOT);
++	regmap_write(a->map, AMIX_TSLOT, TSLOT_USED_2);
++	/* codec side: 64 fs, 24 bit (the vendor's "2 << 4" reserved field kept) */
++	regmap_write(a->map, AMIX_INAMP_CTL,
++		     LRCLK_POL_LEFT << INAMP_LRCLK_POL_SHIFT | BCK_POL_NORMAL << INAMP_BCK_POL_SHIFT |
++		     2 << 4 | I2S_XFS_64FS << INAMP_I2S_XFS_SHIFT |
++		     AMP_I2S_DL_24BIT << INAMP_I2S_DL_SHIFT);
++	regmap_write(a->map, AMIX_OUTAP1_CTL,
++		     LRCLK_POL_LEFT << OUTAMP_LRCLK_POL_SHIFT | BCK_POL_NORMAL << OUTAMP_BCK_POL_SHIFT |
++		     AMP_I2S_DL_16BIT << OUTAMP_I2S_DL_SHIFT | I2S_XFS_32FS << OUTAMP_I2S_XFS_SHIFT);
++	regmap_write(a->map, AMIX_OUTCP1_CTL,
++		     LRCLK_POL_LEFT << OUTAMP_LRCLK_POL_SHIFT | BCK_POL_NORMAL << OUTAMP_BCK_POL_SHIFT |
++		     AMP_I2S_DL_16BIT << OUTAMP_I2S_DL_SHIFT | I2S_XFS_32FS << OUTAMP_I2S_XFS_SHIFT);
++	/* the codec's MCLK comes out of the BCK4 line on this board (bck-mcko-mode) */
++	regmap_write(a->map, AMIX_HQ_CTL,
++		     HQ_CTL_MCKO_EN | (a->bck4_mcko ? HQ_CTL_BCK4_MODE : 0));
++	regmap_write(a->map, AMIX_DIG_EN, DIG_EN_MIX_EN);
++	amix_reset_data(a);
++}
++
++static int amix_power(struct amix *a, bool on)
++{
++	int ret;
++
++	if (!on) {
++		clk_disable_unprepare(a->dout);
++		clk_disable_unprepare(a->aclk);
++		amix_alive(a, false);
++		return 0;
++	}
++	amix_alive(a, true);
++	ret = clk_prepare_enable(a->aclk);
++	if (ret)
++		return ret;
++	ret = clk_prepare_enable(a->dout);
++	if (ret) {
++		clk_disable_unprepare(a->aclk);
++		return ret;
++	}
++	ret = clk_set_rate(a->dout, SYS_CLK_48K);
++	if (ret)
++		dev_warn(a->dev, "mixer clock %u Hz: %d\n", SYS_CLK_48K, ret);
++	amix_init(a);
++	return 0;
++}
++
++static int amix_runtime_resume(struct device *dev)
++{
++	return amix_power(dev_get_drvdata(dev), true);
++}
++
++static int amix_runtime_suspend(struct device *dev)
++{
++	return amix_power(dev_get_drvdata(dev), false);
++}
++
++/*
++ * The machine has no DAI of ours to call: follow the card's streams through
++ * the component's open/close and hw_params callbacks.
++ */
++static int amix_open(struct snd_soc_component *c, struct snd_pcm_substream *ss)
++{
++	return pm_runtime_resume_and_get(c->dev);
++}
++
++static int amix_close(struct snd_soc_component *c, struct snd_pcm_substream *ss)
++{
++	pm_runtime_mark_last_busy(c->dev);
++	pm_runtime_put_autosuspend(c->dev);
++	return 0;
++}
++
++/* vendor audmixer_hw_params for the AP input (IN1, and IN2 kept equal) */
++static int amix_hw_params(struct snd_soc_component *c, struct snd_pcm_substream *ss,
++			  struct snd_pcm_hw_params *p)
++{
++	struct amix *a = snd_soc_component_get_drvdata(c);
++	unsigned int dl, xfs, rate = params_rate(p);
++	unsigned long sys = rate > 96000 ? SYS_CLK_192K : SYS_CLK_48K;
++
++	switch (params_width(p)) {
++	case 16:
++		dl = I2S_DL_16BIT;
++		xfs = I2S_XFS_32FS;
++		break;
++	case 24:
++	case 32:
++		dl = I2S_DL_24BIT;
++		xfs = I2S_XFS_64FS;
++		break;
++	default:
++		return -EINVAL;
++	}
++	if (clk_set_rate(a->dout, sys))
++		dev_warn(a->dev, "mixer clock %lu Hz failed\n", sys);
++	regmap_update_bits(a->map, AMIX_IN1_CTL2, INCTL2_I2S_XFS_MASK | INCTL2_I2S_DL_MASK,
++			   xfs << INCTL2_I2S_XFS_SHIFT | dl << INCTL2_I2S_DL_SHIFT);
++	regmap_update_bits(a->map, AMIX_IN2_CTL2, INCTL2_I2S_XFS_MASK | INCTL2_I2S_DL_MASK,
++			   xfs << INCTL2_I2S_XFS_SHIFT | dl << INCTL2_I2S_DL_SHIFT);
++	amix_reset_data(a);
++	return 0;
++}
++
++static const struct snd_soc_component_driver amix_component = {
++	.name = "exynos7870-audmixer",
++	.open = amix_open,
++	.close = amix_close,
++	.hw_params = amix_hw_params,
++};
++
++static int amix_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	void __iomem *base;
++	struct amix *a;
++	u32 alive[3];
++	int ret;
++
++	a = devm_kzalloc(dev, sizeof(*a), GFP_KERNEL);
++	if (!a)
++		return -ENOMEM;
++	a->dev = dev;
++	base = devm_platform_ioremap_resource(pdev, 0);
++	if (IS_ERR(base))
++		return PTR_ERR(base);
++	a->map = devm_regmap_init_mmio(dev, base, &amix_regmap);
++	if (IS_ERR(a->map))
++		return PTR_ERR(a->map);
++	a->dout = devm_clk_get(dev, "dout");
++	if (IS_ERR(a->dout))
++		return dev_err_probe(dev, PTR_ERR(a->dout), "dout clock\n");
++	a->aclk = devm_clk_get(dev, "aclk");
++	if (IS_ERR(a->aclk))
++		return dev_err_probe(dev, PTR_ERR(a->aclk), "aclk clock\n");
++	/* samsung,reg-alive = <phys bit active-high> (vendor "reg-alive") */
++	if (!of_property_read_u32_array(dev->of_node, "samsung,reg-alive", alive, 3)) {
++		a->alive = devm_ioremap(dev, alive[0], 4);
++		if (!a->alive)
++			return -ENOMEM;
++		a->alive_bit = alive[1];
++		a->alive_high = !!alive[2];
++	}
++	a->bck4_mcko = of_property_read_bool(dev->of_node, "samsung,bck-mcko-mode");
++	platform_set_drvdata(pdev, a);
++
++	/* configured once at probe (and the PMU bit tested), then idle */
++	ret = amix_power(a, true);
++	if (ret)
++		return ret;
++	pm_runtime_set_active(dev);
++	pm_runtime_get_noresume(dev);
++	pm_runtime_set_autosuspend_delay(dev, 2000);
++	pm_runtime_use_autosuspend(dev);
++	ret = devm_pm_runtime_enable(dev);
++	if (ret)
++		return ret;
++	pm_runtime_mark_last_busy(dev);
++	pm_runtime_put_autosuspend(dev);
++
++	return devm_snd_soc_register_component(dev, &amix_component, NULL, 0);
++}
++
++static const struct dev_pm_ops amix_pm = {
++	RUNTIME_PM_OPS(amix_runtime_suspend, amix_runtime_resume, NULL)
++};
++
++static const struct of_device_id amix_of_match[] = {
++	{ .compatible = "samsung,exynos7870-audmixer" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, amix_of_match);
++
++static struct platform_driver amix_driver = {
++	.probe = amix_probe,
++	.driver = {
++		.name = "exynos7870-audmixer",
++		.of_match_table = amix_of_match,
++		.pm = pm_ptr(&amix_pm),
++	},
++};
++module_platform_driver(amix_driver);
++
++MODULE_DESCRIPTION("Exynos 7870 audio mixer (s1402x)");
++MODULE_LICENSE("GPL");
+-- 
+2.47.3
+

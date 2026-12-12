@@ -1,0 +1,68 @@
+# Cheip OS boot logo, turned 180 degrees for panels mounted upside down
+# (Galaxy Tab Active2: the shell rotates with SLINT_KMS_PANEL_ROTATION=180,
+# Plymouth draws on the raw panel). Same shapes and timing as cheip.script.
+Window.SetBackgroundTopColor(0.039, 0.051, 0.047);
+Window.SetBackgroundBottomColor(0.039, 0.051, 0.047);
+
+W = Window.GetWidth();
+H = Window.GetHeight();
+X0 = Window.GetX();
+Y0 = Window.GetY();
+k = W / 720;
+PI = 3.14159265;
+
+halo_img = Image("halo.png");
+core_img = Image("core.png");
+word_img = Image("word.png");
+if (k != 1) {
+  halo_img = halo_img.Scale(halo_img.GetWidth() * k, halo_img.GetHeight() * k);
+  core_img = core_img.Scale(core_img.GetWidth() * k, core_img.GetHeight() * k);
+  word_img = word_img.Scale(word_img.GetWidth() * k, word_img.GetHeight() * k);
+}
+halo_img = halo_img.Rotate(PI);
+core_img = core_img.Rotate(PI);
+word_img = word_img.Rotate(PI);
+
+# upright layout: centre at 42% of the height, wordmark under it.
+# turned: every box (x, y, w, h) goes to (W - x - w, H - y - h)
+cy = H * 0.42;
+cx = W / 2;
+fun put(spr, img, x, y, z) {
+  spr.SetPosition(X0 + W - x - img.GetWidth(), Y0 + H - y - img.GetHeight(), z);
+}
+
+halo = Sprite(halo_img);
+put(halo, halo_img, cx - halo_img.GetWidth() / 2, cy - halo_img.GetHeight() / 2, 0);
+halo.SetOpacity(0);
+core = Sprite(core_img);
+put(core, core_img, cx - core_img.GetWidth() / 2, cy - core_img.GetHeight() / 2, 1);
+core.SetOpacity(0);
+word = Sprite(word_img);
+put(word, word_img, cx - word_img.GetWidth() / 2, cy + 0.34 * W * 1.05 - 10 * k, 2);
+word.SetOpacity(0);
+
+msg = Sprite();
+
+t = 0;
+fun refresh() {
+  t++;
+  # core fades in over half a second, the wordmark after it
+  if (t < 25) core.SetOpacity(t / 25); else core.SetOpacity(1);
+  if (t > 20 && t < 45) word.SetOpacity((t - 20) / 25);
+  if (t >= 45) word.SetOpacity(1);
+  # the halo breathes while the system starts
+  p = Math.Sin(t / 50 * PI);
+  halo.SetOpacity(0.55 + 0.45 * p * p);
+}
+Plymouth.SetRefreshFunction(refresh);
+
+# Messages only when something needs the user (errors, fsck)
+fun message(text) {
+  if (text == "Loading") return;
+  img = Image.Text(text, 0.85, 0.88, 0.86, 1, "Sans 13").Rotate(PI);
+  msg.SetImage(img);
+  put(msg, img, (W - img.GetWidth()) / 2, H * 0.86, 3);
+}
+Plymouth.SetMessageFunction(message);
+fun nomessage() { msg.SetImage(Image.Text("", 1, 1, 1)); }
+Plymouth.SetQuitFunction(nomessage);

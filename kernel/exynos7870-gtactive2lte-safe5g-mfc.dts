@@ -1,0 +1,45 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * Galaxy Tab Active2 (SM-T395): safe5g + MFC (hardware video codec, v10-class) for V4L2 M2M decode.
+ * Values from the Samsung 3.18 exynos7870.dtsi: MFC @ 0x12c30000 IRQ 354, SysMMU @ 0x12c90000 IRQ 352,
+ * power domain MFCMSCL @ PMU 0x10484060.
+ */
+#include "exynos7870-gtactive2lte-safe5g.dts"
+
+&{/soc@0} {
+	pd_mfcmscl: power-domain@10484060 {
+		compatible = "samsung,exynos5433-pd";
+		reg = <0x10484060 0x20>;
+		#power-domain-cells = <0>;
+		label = "MFCMSCL";
+	};
+
+	sysmmu_mfc: iommu@12c90000 {
+		compatible = "samsung,exynos-sysmmu";
+		reg = <0x12c90000 0x1000>;
+		interrupts = <GIC_SPI 352 IRQ_TYPE_LEVEL_HIGH>;
+		#iommu-cells = <0>;
+		clocks = <&cmu_mfcmscl CLK_GOUT_MFCMSCL_MFC>;
+		clock-names = "sysmmu";
+		power-domains = <&pd_mfcmscl>;
+	};
+
+	mfc: codec@12c30000 {
+		compatible = "samsung,mfc-v10";
+		reg = <0x12c30000 0x10000>;
+		interrupts = <GIC_SPI 354 IRQ_TYPE_LEVEL_HIGH>;
+		clocks = <&cmu_mfcmscl CLK_GOUT_MFCMSCL_MFC>;
+		clock-names = "mfc";
+		iommus = <&sysmmu_mfc>;
+		power-domains = <&pd_mfcmscl>;
+	};
+};
+
+/*
+ * clk-exynos7870 registers its CMUs without runtime PM, so nothing powers MFCMSCL up before its CMU registers
+ * are read (clk_summary, gate status). Putting the CMU in the domain keeps the domain on (a device without
+ * runtime PM counts as active for genpd): no bus hang when the SysMMU/MFC go idle.
+ */
+&cmu_mfcmscl {
+	power-domains = <&pd_mfcmscl>;
+};

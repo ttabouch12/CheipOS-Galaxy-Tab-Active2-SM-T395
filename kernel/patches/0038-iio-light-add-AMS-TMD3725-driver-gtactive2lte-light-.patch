@@ -1,0 +1,455 @@
+From 74528b2910a5e5d2483e455d1b769a67dd8151e3 Mon Sep 17 00:00:00 2001
+From: b <b@b>
+Date: Sat, 12 Dec 2026 13:36:57 +0000
+Subject: [PATCH 38/43] iio: light: add AMS TMD3725 driver; gtactive2lte:
+ light-sensor@39 on i2c7
+
+---
+ .../exynos/exynos7870-gtactive2lte-safe5g.dts |  52 +++-
+ .../dts/exynos/exynos7870-gtactive2lte.dts    |  52 +++-
+ drivers/iio/light/Kconfig                     |   6 +
+ drivers/iio/light/Makefile                    |   1 +
+ drivers/iio/light/tmd3725.c                   | 268 ++++++++++++++++++
+ 5 files changed, 377 insertions(+), 2 deletions(-)
+ create mode 100644 drivers/iio/light/tmd3725.c
+
+diff --git a/arch/arm64/boot/dts/exynos/exynos7870-gtactive2lte-safe5g.dts b/arch/arm64/boot/dts/exynos/exynos7870-gtactive2lte-safe5g.dts
+index b4a8e347a..bc5db3825 100644
+--- a/arch/arm64/boot/dts/exynos/exynos7870-gtactive2lte-safe5g.dts
++++ b/arch/arm64/boot/dts/exynos/exynos7870-gtactive2lte-safe5g.dts
+@@ -100,7 +100,7 @@ key-volup {
+ 		key-home {
+ 			label = "Home Key";
+ 			gpios = <&gpa1 7 GPIO_ACTIVE_LOW>;
+-			linux,code = <KEY_HOMEPAGE>;
++			linux,code = <KEY_HOME>; /* Cheip OS listens for KEY_HOME */
+ 			wakeup-source;
+ 		};
+ 
+@@ -1103,3 +1103,53 @@ gpu_opp_1300: opp-1300000000 {
+ /* ---- SAFE5G variant: DRM display (DECON+DSI+panel) WITHOUT the DECON sysmmu (physical scanout) + GPU on ---- */
+ &sysmmu_decon { status = "disabled"; };
+ &decon { /delete-property/ iommus; };
++
++/* --- Cheip OS: sensors, vibrator, torch (from the stock SM-T395 device tree) --- */
++/ {
++	sensor_vdd: regulator-sensor-vdd {
++		compatible = "regulator-fixed";
++		regulator-name = "sensor_vdd";
++		gpio = <&gpf4 2 GPIO_ACTIVE_HIGH>;
++		enable-active-high;
++		regulator-boot-on;
++		regulator-always-on;
++	};
++
++	vibrator {
++		compatible = "gpio-vibrator";
++		enable-gpios = <&gpf4 0 GPIO_ACTIVE_HIGH>;
++	};
++
++};
++
++&i2c7 { /* i2c7 for sensors */
++	#address-cells = <1>;
++	#size-cells = <0>;
++	clock-frequency = <400000>;
++	status = "okay";
++
++	imu@6b {
++		compatible = "st,lsm6ds3";
++		/* stock st,orientation <1 2 1 2 1 1 1 1 0>: x and y swapped, z inverted */
++		mount-matrix = "0", "1", "0",
++			       "1", "0", "0",
++			       "0", "0", "-1";
++		reg = <0x6b>;
++		interrupt-parent = <&gpa1>;
++		interrupts = <2 IRQ_TYPE_EDGE_RISING>;
++		vdd-supply = <&sensor_vdd>;
++		vddio-supply = <&sensor_vdd>;
++	};
++
++	light-sensor@39 {
++		compatible = "amstaos,tmd3725";
++		reg = <0x39>;
++	};
++
++	magnetometer@c {
++		compatible = "asahi-kasei,ak09916";
++		reg = <0x0c>;
++		vdd-supply = <&sensor_vdd>;
++		vid-supply = <&sensor_vdd>;
++	};
++};
+diff --git a/arch/arm64/boot/dts/exynos/exynos7870-gtactive2lte.dts b/arch/arm64/boot/dts/exynos/exynos7870-gtactive2lte.dts
+index 851e68aee..350a9ace1 100644
+--- a/arch/arm64/boot/dts/exynos/exynos7870-gtactive2lte.dts
++++ b/arch/arm64/boot/dts/exynos/exynos7870-gtactive2lte.dts
+@@ -100,7 +100,7 @@ key-volup {
+ 		key-home {
+ 			label = "Home Key";
+ 			gpios = <&gpa1 7 GPIO_ACTIVE_LOW>;
+-			linux,code = <KEY_HOMEPAGE>;
++			linux,code = <KEY_HOME>; /* Cheip OS listens for KEY_HOME */
+ 			wakeup-source;
+ 		};
+ 
+@@ -1092,3 +1092,53 @@ gpu_opp_1300: opp-1300000000 {
+ 		};
+ 	};
+ };
++
++/* --- Cheip OS: sensors, vibrator, torch (from the stock SM-T395 device tree) --- */
++/ {
++	sensor_vdd: regulator-sensor-vdd {
++		compatible = "regulator-fixed";
++		regulator-name = "sensor_vdd";
++		gpio = <&gpf4 2 GPIO_ACTIVE_HIGH>;
++		enable-active-high;
++		regulator-boot-on;
++		regulator-always-on;
++	};
++
++	vibrator {
++		compatible = "gpio-vibrator";
++		enable-gpios = <&gpf4 0 GPIO_ACTIVE_HIGH>;
++	};
++
++};
++
++&i2c7 { /* i2c7 for sensors */
++	#address-cells = <1>;
++	#size-cells = <0>;
++	clock-frequency = <400000>;
++	status = "okay";
++
++	imu@6b {
++		compatible = "st,lsm6ds3";
++		/* stock st,orientation <1 2 1 2 1 1 1 1 0>: x and y swapped, z inverted */
++		mount-matrix = "0", "1", "0",
++			       "1", "0", "0",
++			       "0", "0", "-1";
++		reg = <0x6b>;
++		interrupt-parent = <&gpa1>;
++		interrupts = <2 IRQ_TYPE_EDGE_RISING>;
++		vdd-supply = <&sensor_vdd>;
++		vddio-supply = <&sensor_vdd>;
++	};
++
++	light-sensor@39 {
++		compatible = "amstaos,tmd3725";
++		reg = <0x39>;
++	};
++
++	magnetometer@c {
++		compatible = "asahi-kasei,ak09916";
++		reg = <0x0c>;
++		vdd-supply = <&sensor_vdd>;
++		vid-supply = <&sensor_vdd>;
++	};
++};
+diff --git a/drivers/iio/light/Kconfig b/drivers/iio/light/Kconfig
+index b567efdc7..005da8159 100644
+--- a/drivers/iio/light/Kconfig
++++ b/drivers/iio/light/Kconfig
+@@ -635,6 +635,12 @@ config TSL2591
+           To compile this driver as a module, select M: the
+           module will be called tsl2591.
+ 
++config TMD3725
++	tristate "AMS TMD3725 ambient light sensor"
++	depends on I2C
++	help
++	  AMS TMD3725 ambient light and RGBC sensor (Galaxy Tab Active2).
++
+ config TSL2772
+ 	tristate "TAOS TSL/TMD2x71 and TSL/TMD2x72 Family of light and proximity sensors"
+ 	depends on I2C
+diff --git a/drivers/iio/light/Makefile b/drivers/iio/light/Makefile
+index c0048e0d5..7b6364ff1 100644
+--- a/drivers/iio/light/Makefile
++++ b/drivers/iio/light/Makefile
+@@ -59,6 +59,7 @@ obj-$(CONFIG_TCS3472)		+= tcs3472.o
+ obj-$(CONFIG_SENSORS_TSL2563)	+= tsl2563.o
+ obj-$(CONFIG_TSL2583)		+= tsl2583.o
+ obj-$(CONFIG_TSL2591)		+= tsl2591.o
++obj-$(CONFIG_TMD3725)		+= tmd3725.o
+ obj-$(CONFIG_TSL2772)		+= tsl2772.o
+ obj-$(CONFIG_TSL4531)		+= tsl4531.o
+ obj-$(CONFIG_US5182D)		+= us5182d.o
+diff --git a/drivers/iio/light/tmd3725.c b/drivers/iio/light/tmd3725.c
+new file mode 100644
+index 000000000..471dd442b
+--- /dev/null
++++ b/drivers/iio/light/tmd3725.c
+@@ -0,0 +1,268 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * AMS TMD3725 ambient light (ALS + RGBC) sensor, polled.
++ * Proximity is not supported (no use on tablets, needs IRQ + calibration).
++ *
++ * Lux formula and coefficients from the Samsung vendor driver for the
++ * Galaxy Tab Active2 (SM-T395).
++ */
++#include <linux/bits.h>
++#include <linux/delay.h>
++#include <linux/i2c.h>
++#include <linux/iio/iio.h>
++#include <linux/module.h>
++#include <linux/mod_devicetable.h>
++#include <linux/mutex.h>
++#include <linux/regulator/consumer.h>
++
++#define TMD3725_ENABLE		0x80
++#define TMD3725_ATIME		0x81
++#define TMD3725_CFG1		0x90
++#define TMD3725_ID		0x92
++#define TMD3725_CDATA		0x94
++#define TMD3725_RDATA		0x96
++#define TMD3725_GDATA		0x98
++#define TMD3725_BDATA		0x9a
++#define TMD3725_CFG3		0xab
++#define TMD3725_AZ_CONFIG	0xd6
++#define TMD3725_INTENAB		0xdd
++
++#define TMD3725_CHIP_ID		0xe4
++#define TMD3725_PON		BIT(0)
++#define TMD3725_AEN		BIT(1)
++#define TMD3725_INT_READ_CLEAR	BIT(7)
++
++#define TMD3725_ATIME_VAL	0x11	/* 18 steps x 2.81 ms = 50.4 ms */
++#define TMD3725_GAIN_1X		0x00
++#define TMD3725_GAIN_16X	0x02
++
++/* vendor coefficients, x1000 */
++#define COEF_R			(-220)
++#define COEF_G			110
++#define COEF_B			(-1120)
++#define COEF_C			1000
++#define DGF			831
++#define ATIME_INTERVAL		28	/* 2.8 ms x10 */
++#define LUX_MUL			10
++#define LIMIT_GAIN_1_CLEAR	25
++#define LIMIT_GAIN_16_CLEAR	15000
++#define LIMIT_MAX_CLEAR		18500
++#define MAX_LUX			150000
++
++struct tmd3725 {
++	struct i2c_client *client;
++	struct mutex lock;
++	u8 gain;	/* CFG1 value */
++	int last_lux;
++};
++
++enum { CH_CLEAR, CH_RED, CH_GREEN, CH_BLUE };
++
++static const struct iio_chan_spec tmd3725_channels[] = {
++	{
++		.type = IIO_LIGHT,
++		.info_mask_separate = BIT(IIO_CHAN_INFO_PROCESSED),
++	},
++#define TMD_INT(_mod, _addr) {						\
++		.type = IIO_INTENSITY, .modified = 1,			\
++		.channel2 = _mod, .address = _addr,			\
++		.info_mask_separate = BIT(IIO_CHAN_INFO_RAW),		\
++	}
++	TMD_INT(IIO_MOD_LIGHT_CLEAR, TMD3725_CDATA),
++	TMD_INT(IIO_MOD_LIGHT_RED, TMD3725_RDATA),
++	TMD_INT(IIO_MOD_LIGHT_GREEN, TMD3725_GDATA),
++	TMD_INT(IIO_MOD_LIGHT_BLUE, TMD3725_BDATA),
++};
++
++static int tmd3725_power(struct tmd3725 *d, bool on)
++{
++	return i2c_smbus_write_byte_data(d->client, TMD3725_ENABLE,
++					 on ? (TMD3725_PON | TMD3725_AEN) : 0);
++}
++
++static int tmd3725_init_chip(struct tmd3725 *d)
++{
++	struct i2c_client *c = d->client;
++	int ret;
++
++	ret = i2c_smbus_write_byte_data(c, TMD3725_CFG3, TMD3725_INT_READ_CLEAR);
++	if (!ret)
++		ret = i2c_smbus_write_byte_data(c, TMD3725_AZ_CONFIG, 0x7f);
++	if (!ret)
++		ret = i2c_smbus_write_byte_data(c, TMD3725_CFG1, d->gain);
++	if (!ret)
++		ret = i2c_smbus_write_byte_data(c, TMD3725_ATIME, TMD3725_ATIME_VAL);
++	if (!ret)
++		ret = i2c_smbus_write_byte_data(c, TMD3725_INTENAB, 0);
++	if (!ret)
++		ret = tmd3725_power(d, true);
++	return ret;
++}
++
++/* one gain switch at most, then wait one integration cycle */
++static int tmd3725_read_lux(struct tmd3725 *d, int *lux)
++{
++	struct i2c_client *c = d->client;
++	int cl, r, g, b, gain, tries;
++	s64 v;
++
++	for (tries = 0; tries < 2; tries++) {
++		cl = i2c_smbus_read_word_data(c, TMD3725_CDATA);
++		r = i2c_smbus_read_word_data(c, TMD3725_RDATA);
++		g = i2c_smbus_read_word_data(c, TMD3725_GDATA);
++		b = i2c_smbus_read_word_data(c, TMD3725_BDATA);
++		if (cl < 0 || r < 0 || g < 0 || b < 0)
++			return -EIO;
++
++		gain = d->gain == TMD3725_GAIN_16X ? 16 : 1;
++		if (gain == 1 && cl < LIMIT_GAIN_1_CLEAR)
++			d->gain = TMD3725_GAIN_16X;
++		else if (gain == 16 && cl > LIMIT_GAIN_16_CLEAR)
++			d->gain = TMD3725_GAIN_1X;
++		else
++			break;
++		if (i2c_smbus_write_byte_data(c, TMD3725_CFG1, d->gain))
++			return -EIO;
++		/* the next full cycle runs with the new gain */
++		msleep(2 * 51);
++	}
++
++	if (gain == 1 && cl >= LIMIT_MAX_CLEAR) {
++		*lux = MAX_LUX;
++		return 0;
++	}
++
++	v = (s64)r * COEF_R + (s64)g * COEF_G + (s64)b * COEF_B + (s64)cl * COEF_C;
++	v /= 1000;
++	if (v < 0) {
++		v = 0;
++	} else {
++		v = v * DGF * LUX_MUL;
++		v = div_s64(v, (TMD3725_ATIME_VAL + 1) * ATIME_INTERVAL);
++		v = div_s64(v, gain);
++	}
++	*lux = min_t(s64, v, MAX_LUX);
++	return 0;
++}
++
++static int tmd3725_read_raw(struct iio_dev *indio_dev,
++			    struct iio_chan_spec const *chan,
++			    int *val, int *val2, long mask)
++{
++	struct tmd3725 *d = iio_priv(indio_dev);
++	int ret;
++
++	mutex_lock(&d->lock);
++	switch (mask) {
++	case IIO_CHAN_INFO_PROCESSED:
++		ret = tmd3725_read_lux(d, val);
++		if (!ret) {
++			d->last_lux = *val;
++			ret = IIO_VAL_INT;
++		}
++		break;
++	case IIO_CHAN_INFO_RAW:
++		ret = i2c_smbus_read_word_data(d->client, chan->address);
++		if (ret >= 0) {
++			*val = ret;
++			ret = IIO_VAL_INT;
++		}
++		break;
++	default:
++		ret = -EINVAL;
++	}
++	mutex_unlock(&d->lock);
++	return ret;
++}
++
++static const struct iio_info tmd3725_info = {
++	.read_raw = tmd3725_read_raw,
++};
++
++static void tmd3725_off(void *data)
++{
++	tmd3725_power(data, false);
++}
++
++static int tmd3725_probe(struct i2c_client *client)
++{
++	struct device *dev = &client->dev;
++	struct iio_dev *indio_dev;
++	struct tmd3725 *d;
++	int ret;
++
++	ret = devm_regulator_get_enable_optional(dev, "vdd");
++	if (ret && ret != -ENODEV)
++		return dev_err_probe(dev, ret, "vdd\n");
++
++	indio_dev = devm_iio_device_alloc(dev, sizeof(*d));
++	if (!indio_dev)
++		return -ENOMEM;
++	d = iio_priv(indio_dev);
++	d->client = client;
++	d->gain = TMD3725_GAIN_16X;
++	mutex_init(&d->lock);
++
++	ret = i2c_smbus_read_byte_data(client, TMD3725_ID);
++	if (ret < 0)
++		return dev_err_probe(dev, ret, "read id\n");
++	if (ret != TMD3725_CHIP_ID)
++		dev_warn(dev, "unexpected id 0x%02x\n", ret);
++
++	ret = tmd3725_init_chip(d);
++	if (ret)
++		return dev_err_probe(dev, ret, "init\n");
++	ret = devm_add_action_or_reset(dev, tmd3725_off, d);
++	if (ret)
++		return ret;
++
++	indio_dev->name = "tmd3725";
++	indio_dev->info = &tmd3725_info;
++	indio_dev->channels = tmd3725_channels;
++	indio_dev->num_channels = ARRAY_SIZE(tmd3725_channels);
++	indio_dev->modes = INDIO_DIRECT_MODE;
++
++	return devm_iio_device_register(dev, indio_dev);
++}
++
++static int tmd3725_suspend(struct device *dev)
++{
++	struct tmd3725 *d = iio_priv(dev_get_drvdata(dev));
++
++	return tmd3725_power(d, false);
++}
++
++static int tmd3725_resume(struct device *dev)
++{
++	struct tmd3725 *d = iio_priv(dev_get_drvdata(dev));
++
++	return tmd3725_init_chip(d);
++}
++
++static DEFINE_SIMPLE_DEV_PM_OPS(tmd3725_pm, tmd3725_suspend, tmd3725_resume);
++
++static const struct of_device_id tmd3725_of_match[] = {
++	{ .compatible = "amstaos,tmd3725" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, tmd3725_of_match);
++
++static const struct i2c_device_id tmd3725_id[] = {
++	{ "tmd3725" },
++	{ }
++};
++MODULE_DEVICE_TABLE(i2c, tmd3725_id);
++
++static struct i2c_driver tmd3725_driver = {
++	.driver = {
++		.name = "tmd3725",
++		.of_match_table = tmd3725_of_match,
++		.pm = pm_sleep_ptr(&tmd3725_pm),
++	},
++	.probe = tmd3725_probe,
++	.id_table = tmd3725_id,
++};
++module_i2c_driver(tmd3725_driver);
++
++MODULE_DESCRIPTION("AMS TMD3725 ambient light sensor");
++MODULE_LICENSE("GPL");
+-- 
+2.47.3
+

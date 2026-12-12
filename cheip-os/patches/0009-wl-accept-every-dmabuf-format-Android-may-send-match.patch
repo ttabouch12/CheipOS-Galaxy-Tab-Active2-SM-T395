@@ -1,0 +1,65 @@
+From ef0d086e279ab859c3c73d13e3e1ffb900dd71d3 Mon Sep 17 00:00:00 2001
+From: gta2 <b@b>
+Date: Sat, 12 Dec 2026 18:51:46 +0000
+Subject: [PATCH 9/9] wl: accept every dmabuf format Android may send; match
+ the IME window case-insensitively
+
+Only 4 RGB formats were offered: a YUV video buffer (LibreTube) was a
+zwp_linux_buffer_params invalid_format protocol error, Waydroid's composer
+aborted and SurfaceFlinger and every app died with it.
+---
+ shell/src/wl.rs | 24 +++++++++++++++++++++---
+ 1 file changed, 21 insertions(+), 3 deletions(-)
+
+diff --git a/shell/src/wl.rs b/shell/src/wl.rs
+index dea15c1..41869d2 100644
+--- a/shell/src/wl.rs
++++ b/shell/src/wl.rs
+@@ -505,7 +505,12 @@ impl XdgShellHandler for State {
+             s.data_map.get::<XdgToplevelSurfaceData>().and_then(|d| d.lock().ok().and_then(|d| d.app_id.clone()))
+         })
+         .unwrap_or_default();
+-        if app_id.starts_with("waydroid.") && app_id.contains("inputmethod") {
++        if std::env::var_os("CHEIP_WL_DEBUG").is_some() {
++            eprintln!("wayland: window app_id {app_id:?}");
++        }
++        // Waydroid names it after the Android window: "InputMethod" (case!)
++        let lower = app_id.to_lowercase();
++        if lower.contains("inputmethod") || lower.ends_with(".latin") {
+             if let Some(i) = self.wins.iter().position(|w| w.top == surface) {
+                 let id = self.wins.remove(i).id;
+                 (self.ui)(ToUi::Closed { id });
+@@ -678,7 +683,9 @@ impl DmabufHandler for State {
+     }
+     fn dmabuf_imported(&mut self, _: &DmabufGlobal, dmabuf: Dmabuf, notifier: ImportNotifier) {
+         // only single plane linear buffers: those the CPU can read
+-        if dmabuf.num_planes() == 1 && (dmabuf.format().modifier == Modifier::Linear || GPU.load(Ordering::Relaxed)) {
++        // multi-plane (YUV) buffers too on the GPU path: the shell imports
++        // what EGL can, the rest is skipped; refusing them failed the client
++        if (dmabuf.num_planes() == 1 || GPU.load(Ordering::Relaxed)) && (dmabuf.format().modifier == Modifier::Linear || GPU.load(Ordering::Relaxed)) {
+             let _ = notifier.successful::<State>();
+         } else {
+             notifier.failed();
+@@ -1465,7 +1472,18 @@ pub fn start(ui: impl Fn(ToUi) + Send + 'static) -> Option<Handle> {
+             output.set_preferred(mode);
+             let _ = output.create_global::<State>(&dh);
+             let mut dmabuf = DmabufState::new();
+-            let formats: Vec<Format> = [Fourcc::Argb8888, Fourcc::Xrgb8888, Fourcc::Abgr8888, Fourcc::Xbgr8888]
++            // every format Android's composer may hand over: a buffer in a
++            // format not offered here is a protocol error that kills the
++            // client, and Waydroid's composer took SurfaceFlinger and every
++            // app with it (YUV video in LibreTube, 12/12). Formats the shell
++            // can't draw are accepted and simply not shown
++            let formats: Vec<Format> = [
++                Fourcc::Argb8888, Fourcc::Xrgb8888, Fourcc::Abgr8888, Fourcc::Xbgr8888,
++                Fourcc::Rgb565, Fourcc::Bgr565, Fourcc::Rgb888, Fourcc::Bgr888,
++                Fourcc::Abgr2101010, Fourcc::Xbgr2101010, Fourcc::Argb2101010, Fourcc::Xrgb2101010,
++                Fourcc::Abgr16161616f, Fourcc::Xbgr16161616f,
++                Fourcc::Nv12, Fourcc::Nv21, Fourcc::Yuv420, Fourcc::Yvu420, Fourcc::P010,
++            ]
+                 .into_iter()
+                 .map(|code| Format { code, modifier: Modifier::Linear })
+                 .collect();
+-- 
+2.47.3
+

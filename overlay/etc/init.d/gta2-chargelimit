@@ -1,0 +1,5 @@
+#!/sbin/openrc-run
+description="Battery charge limit (80%) from Cheip settings"
+command=/usr/local/bin/gta2-chargelimit
+command_background=yes
+pidfile=/run/gta2-chargelimit.pid
