@@ -1,7 +1,7 @@
 From 374c03edd2316ff680f53f677ca9a2f86961e4f4 Mon Sep 17 00:00:00 2001
 From: ttabouch12 <ttabouch12@users.noreply.github.com>
 Date: Sat, 21 Nov 2026 10:53:35 +0300
-Subject: [PATCH 27/44] usb: typec: add minimal Samsung S2MM005 CCIC role
+Subject: [PATCH 27/45] usb: typec: add minimal Samsung S2MM005 CCIC role
  driver
 
 The S2MM005 runs its own CC/PD firmware. Follow its function-state word

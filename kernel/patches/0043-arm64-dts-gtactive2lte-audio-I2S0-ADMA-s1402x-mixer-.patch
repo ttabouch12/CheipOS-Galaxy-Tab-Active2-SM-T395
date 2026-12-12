@@ -1,7 +1,7 @@
 From 9e07f8199664665463cee22ae0b4ce9253b9d330 Mon Sep 17 00:00:00 2001
 From: gta2 <b@b>
 Date: Sat, 12 Dec 2026 19:28:24 +0000
-Subject: [PATCH 43/44] arm64: dts: gtactive2lte: audio (I2S0, ADMA, s1402x
+Subject: [PATCH 43/45] arm64: dts: gtactive2lte: audio (I2S0, ADMA, s1402x
  mixer, COD3026X, simple-audio-card) - WIP: ADMA hangs the bus
 
 ---

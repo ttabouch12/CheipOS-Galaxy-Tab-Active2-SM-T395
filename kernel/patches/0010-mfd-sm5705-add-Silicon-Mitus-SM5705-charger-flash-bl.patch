@@ -1,7 +1,7 @@
 From c23e3d4028bfed35fb6159df7cc60b3c95e3c4d7 Mon Sep 17 00:00:00 2001
 From: ttabouch12 <ttabouch12@users.noreply.github.com>
 Date: Thu, 19 Nov 2026 11:17:53 +0300
-Subject: [PATCH 10/44] mfd: sm5705: add Silicon Mitus SM5705 charger/flash
+Subject: [PATCH 10/45] mfd: sm5705: add Silicon Mitus SM5705 charger/flash
  block core driver
 
 The SM5705 companion chip has a charger/flash/LED block at I2C address

@@ -1,7 +1,7 @@
 From d07c27bd946400ca47f3c16905c9e3f3f6d9aff2 Mon Sep 17 00:00:00 2001
 From: b <b@b>
 Date: Fri, 11 Dec 2026 19:22:25 +0000
-Subject: [PATCH 33/44] drm/exynos7-decon: closest clkdiv (60Hz)
+Subject: [PATCH 33/45] drm/exynos7-decon: closest clkdiv (60Hz)
 
 ---
  drivers/gpu/drm/exynos/exynos7_drm_decon.c | 19 ++++++++++++-------

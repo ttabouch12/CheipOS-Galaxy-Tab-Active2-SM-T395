@@ -1,7 +1,7 @@
 From 2f047f4b04b9da3749be07fbd2c5398de4fbb44a Mon Sep 17 00:00:00 2001
 From: ttabouch12 <ttabouch12@users.noreply.github.com>
 Date: Fri, 20 Nov 2026 08:44:54 +0300
-Subject: [PATCH 17/44] thermal: samsung: add minimal Exynos 7870 TMU driver
+Subject: [PATCH 17/45] thermal: samsung: add minimal Exynos 7870 TMU driver
 
 Reads the trimmed 25 C code and the current temperature code of the
 single CPU sensor and registers an OF thermal zone sensor.

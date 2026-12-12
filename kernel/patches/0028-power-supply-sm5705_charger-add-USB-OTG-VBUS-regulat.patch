@@ -1,7 +1,7 @@
 From 7cfacf3aaa095fa6ece3aafd22dc942728d8615d Mon Sep 17 00:00:00 2001
 From: ttabouch12 <ttabouch12@users.noreply.github.com>
 Date: Sat, 21 Nov 2026 10:53:36 +0300
-Subject: [PATCH 28/44] power: supply: sm5705_charger: add USB OTG VBUS
+Subject: [PATCH 28/45] power: supply: sm5705_charger: add USB OTG VBUS
  regulator
 
 Run the charger as a boost converter for USB host mode, as the vendor

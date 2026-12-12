@@ -1,7 +1,7 @@
 From 4741194188d97a04d601f4c727257d0f1b9228eb Mon Sep 17 00:00:00 2001
 From: ttabouch12 <ttabouch12@users.noreply.github.com>
 Date: Thu, 19 Nov 2026 11:10:57 +0300
-Subject: [PATCH 08/44] extcon: sm5705: add Silicon Mitus SM5705 MUIC driver
+Subject: [PATCH 08/45] extcon: sm5705: add Silicon Mitus SM5705 MUIC driver
 
 The SM5705 companion chip of Exynos7870 Samsung devices has a MUIC whose
 register map is not compatible with the SM5502/SM5504 (extra INT3/INTMASK3

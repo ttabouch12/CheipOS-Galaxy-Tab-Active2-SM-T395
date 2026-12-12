@@ -1,7 +1,7 @@
 From e4c141104b9b7f78698702e054f82ab659608741 Mon Sep 17 00:00:00 2001
 From: ttabouch12 <ttabouch12@users.noreply.github.com>
 Date: Fri, 20 Nov 2026 08:44:55 +0300
-Subject: [PATCH 19/44] drm/bridge: samsung-dsim: enable MFLUSH_VS for Exynos
+Subject: [PATCH 19/45] drm/bridge: samsung-dsim: enable MFLUSH_VS for Exynos
  7870 DSIM
 
 Backport of Kaustabh Chakraborty's fix (v2 1/2 of the Exynos 7870 DSIM

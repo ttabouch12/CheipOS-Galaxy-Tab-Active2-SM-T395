@@ -1,7 +1,7 @@
 From 90afa3220bd1486f915c1332490598a07373e866 Mon Sep 17 00:00:00 2001
 From: ttabouch12 <ttabouch12@users.noreply.github.com>
 Date: Fri, 20 Nov 2026 17:57:19 +0300
-Subject: [PATCH 26/44] arm64: dts: gtactive2lte: safe3g (GPU on) and safe5g
+Subject: [PATCH 26/45] arm64: dts: gtactive2lte: safe3g (GPU on) and safe5g
  (DRM display + GPU) variants
 
 safe3g: simple framebuffer display, Mali-T830 on (panfrost + DVFS).

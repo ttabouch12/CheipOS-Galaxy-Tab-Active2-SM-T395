@@ -1,0 +1,75 @@
+#!/sbin/sh
+# Cheip OS installer for the Samsung Galaxy Tab Active2 (SM-T395) - TWRP flashable zip
+OUTFD=/proc/self/fd/$2
+ZIP="$3"
+ui() { echo "ui_print $1" > $OUTFD; echo "ui_print" > $OUTFD; }
+die() { ui "ERROR: $1"; exit 1; }
+
+ui "Cheip OS for Galaxy Tab Active2 (SM-T395)"
+ui "mainline Linux 6.18 + Cheip OS"
+
+# device check
+DEV=$(getprop ro.product.device 2>/dev/null)$(getprop ro.boot.bootloader 2>/dev/null)
+case "$DEV" in *gtactive2*|*T395*|*T390*|*T397*) ;; *) ui "Warning: device '$DEV' is not gtactive2lte, continuing" ;; esac
+
+mount /data 2>/dev/null
+mountpoint -q /data 2>/dev/null || grep -q ' /data ' /proc/mounts || die "/data is not mounted"
+BOOT=/dev/block/platform/13540000.dwmmc0/by-name/BOOT
+[ -e "$BOOT" ] || BOOT=$(ls /dev/block/platform/*/by-name/BOOT 2>/dev/null | head -1)
+[ -e "$BOOT" ] || die "BOOT partition not found"
+
+FREE=$(df -k /data | tail -1 | awk '{print $4}')
+SIZE_MB=6144
+[ "$FREE" -gt $(( (SIZE_MB + 300) * 1024 )) ] || SIZE_MB=$(( FREE / 1024 - 400 ))
+[ "$SIZE_MB" -ge 3500 ] || die "not enough space in /data (need 4 GB free)"
+
+# 1. U-Boot in BOOT (only if not there yet; the old BOOT is saved)
+if ! grep -q 'u-boot,extlinux' "$BOOT" 2>/dev/null && ! strings "$BOOT" 2>/dev/null | grep -q bootmeth_extlinux; then
+  ui "Saving the current BOOT to /data/gta2srv/boot-backup.img"
+  mkdir -p /data/gta2srv; dd if="$BOOT" of=/data/gta2srv/boot-backup.img bs=1M 2>/dev/null
+  ui "Installing U-Boot into BOOT"
+  unzip -p "$ZIP" boot-uboot.img > /tmp/boot-uboot.img || die "unzip boot-uboot.img"
+  dd if=/tmp/boot-uboot.img of="$BOOT" bs=1M 2>/dev/null || die "writing BOOT failed"
+  sync
+else
+  ui "U-Boot already installed"
+fi
+
+# 2. system files
+C=/data/gta2srv/cheip; E=/data/extlinux
+mkdir -p $C /data/gta2srv/ml $E
+for f in Image exynos7870-gtactive2lte-safe5g-mfc.dtb exynos7870-gtactive2lte-safe5g.dtb; do
+  unzip -o -q "$ZIP" "cheip/$f" -d /tmp/cz && mv /tmp/cz/cheip/$f $C/$f || die "unzip $f"
+done
+if [ -f $C/rootfs.img ]; then
+  ui "Replacing the existing Cheip OS system (old one kept as rootfs.img.old)"
+  mv $C/rootfs.img $C/rootfs.img.old
+fi
+ui "Writing the system (about 2.3 GB, takes a few minutes)..."
+unzip -p "$ZIP" cheip/rootfs.img.gz | gzip -dc > $C/rootfs.img || die "writing rootfs.img failed"
+sync
+ui "Growing the system to $SIZE_MB MB"
+truncate -s ${SIZE_MB}M $C/rootfs.img 2>/dev/null || dd if=/dev/zero of=$C/rootfs.img bs=1M count=0 seek=$SIZE_MB 2>/dev/null
+if command -v resize2fs >/dev/null 2>&1; then
+  e2fsck -fy $C/rootfs.img >/dev/null 2>&1; resize2fs $C/rootfs.img >/dev/null 2>&1
+fi
+# the initramfs checks and grows it again on the first boot
+touch $C/fsck-request
+rm -f $C/rootfs.img.old
+
+# 3. boot entry: one-time trial, the previous entry is kept as the fallback
+unzip -p "$ZIP" extlinux.cheip.conf > $E/extlinux.conf.cheip
+if [ -f $E/extlinux.conf ]; then
+  cp $E/extlinux.conf $E/extlinux.conf.good
+  cp $E/extlinux.conf.cheip $E/extlinux.conf
+  touch $E/trial
+else
+  # first install: there is nothing to fall back to
+  cp $E/extlinux.conf.cheip $E/extlinux.conf
+  cp $E/extlinux.conf.cheip $E/extlinux.conf.good
+fi
+echo 0 > /data/gta2srv/ml/tries
+sync
+ui "Done. Reboot to start Cheip OS."
+ui "User: cheip  Password: 147147 (change it with passwd)"
+exit 0

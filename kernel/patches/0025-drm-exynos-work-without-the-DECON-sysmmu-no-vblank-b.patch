@@ -1,7 +1,7 @@
 From e4087e595bfe9a00426d4e6e7c79ad17d212b4c8 Mon Sep 17 00:00:00 2001
 From: ttabouch12 <ttabouch12@users.noreply.github.com>
 Date: Fri, 20 Nov 2026 17:05:18 +0300
-Subject: [PATCH 25/44] drm/exynos: work without the DECON sysmmu; no vblank
+Subject: [PATCH 25/45] drm/exynos: work without the DECON sysmmu; no vblank
  before bind
 
 Without an IOMMU on the display controller (sysmmu disabled in the device

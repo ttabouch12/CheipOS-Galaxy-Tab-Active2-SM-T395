@@ -28,5 +28,5 @@ pmbootstrap -y checksum linux-samsung-gtactive2lte device-samsung-gtactive2lte c
 pmbootstrap -y build --arch aarch64 --force linux-samsung-gtactive2lte cheip-shell postmarketos-ui-cheip
 
 echo "== 3. rootfs"
-pmbootstrap -y install --split --no-sparse --filesystem ext4 --password 147147 --add gst-plugins-good,v4l-utils,linux-firmware-ath10k,linux-firmware-qca,htop
+pmbootstrap -y install --split --no-sparse --filesystem ext4 --password "${PASSWORD:-147147}" --add gst-plugins-good,v4l-utils,linux-firmware-ath10k,linux-firmware-qca,htop,mpv,yt-dlp,alsa-utils,docker,docker-openrc,docker-cli-compose,flatpak,gnome-software,gnome-software-plugin-flatpak,gnome-software-plugin-apk2,apk-polkit-rs,py3-gobject3,gtk4.0,distrobox
 echo INSTALL_DONE

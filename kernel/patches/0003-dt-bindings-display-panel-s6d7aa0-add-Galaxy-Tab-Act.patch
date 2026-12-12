@@ -1,7 +1,7 @@
 From 4e449d54577da8c5e362ced5742e0ca328340eef Mon Sep 17 00:00:00 2001
 From: ttabouch12 <ttabouch12@users.noreply.github.com>
 Date: Thu, 19 Nov 2026 10:29:02 +0300
-Subject: [PATCH 03/44] dt-bindings: display: panel: s6d7aa0: add Galaxy Tab
+Subject: [PATCH 03/45] dt-bindings: display: panel: s6d7aa0: add Galaxy Tab
  Active2 panel
 
 Add the 800x1280 BOE panel (S6D7AA0 controller) of the Samsung Galaxy Tab

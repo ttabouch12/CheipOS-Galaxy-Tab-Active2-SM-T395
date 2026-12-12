@@ -1,7 +1,7 @@
 From cecab1a8bc109ee70e909dd3811949275909fc1e Mon Sep 17 00:00:00 2001
 From: ttabouch12 <ttabouch12@users.noreply.github.com>
 Date: Thu, 19 Nov 2026 11:14:18 +0300
-Subject: [PATCH 15/44] arm64: dts: exynos7870: Add CPU frequency scaling
+Subject: [PATCH 15/45] arm64: dts: exynos7870: Add CPU frequency scaling
 
 Add the CMU_CPUCL0/1 clock controllers, hook the CPU cores up to their
 cluster clock and describe one OPP table per cluster, as consumed by

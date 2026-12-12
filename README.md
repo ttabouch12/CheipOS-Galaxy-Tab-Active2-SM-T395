@@ -31,7 +31,7 @@ This repository holds everything needed to build and install it, and to reuse th
 | Thermal | Exynos 7870 TMU | ✅ | new minimal driver |
 | Hardware video | MFC v10 (s5p-mfc) | ✅ | H.264/HEVC decode, 720p at ~246 fps, used by the Cheip player and mpv |
 | Sound (output) | COD3026X codec + s1402x mixer + I2S0 + PL330 ADMA | 🧪 testing | new codec, mixer and reset drivers; sound card `GalaxyTabActive2`, playback runs with DMA. Speaker = left, earpiece = right (2 speakers), headphones stereo |
-| Microphone | COD3026X ADC | ❌ | capture path not written yet |
+| Microphone | COD3026X ADC | 🚧 WIP | capture device exists and the codec ADC powers up; recorded data is still silent (mixer record route) |
 | Modem | Samsung Shannon (SIPC5 over shared memory) | ❌ | no mainline driver; see [docs/MODEM.md](docs/MODEM.md) |
 | Cameras | 4H5YC rear / 5E3 front (FIMC-IS) | ❌ | needs the Samsung ISP stack |
 | GPS | | ❌ | |
@@ -70,9 +70,13 @@ Android's partitions are not touched. The initramfs has two safety nets:
 |---|---|---|
 | Cheip Store | built in | curated, touch-friendly GTK apps from Alpine/postmarketOS |
 | **Flathub** | *Flathub* icon (GNOME Software + Flatpak) | thousands of Linux apps; installed Flatpak apps get their own icon on the home screen |
+| **postmarketOS / Alpine** | same *Flathub* app (GNOME Software apk plugin) | every package of postmarketOS edge, with a GUI |
+| **Ubuntu / Debian / Arch apps** | `distrobox create -i ubuntu:24.04` | runs other distributions' apps in containers (uses Docker) |
 | **Android** | Waydroid (Android 13) with F-Droid and Aurora Store | GPU accelerated; see [docs/WAYDROID.md](docs/WAYDROID.md) |
 | **Docker** | *Docker* icon opens Portainer (web UI) at `http://127.0.0.1:9000` | data in `/userdata/gta2srv/docker` |
 | YouTube | *Cheip Tube* | hardware decoding through the MFC |
+
+Other stores that were checked: the **Ubuntu Touch OpenStore** needs Lomiri and Ubuntu Touch's click runtime, and the **Sailfish** store needs Sailfish's closed Silica UI, so neither runs on this base; **Snap** needs systemd. Their apps that exist as Flatpaks or Alpine packages are available through the two stores above, and Debian/Ubuntu apps through Distrobox.
 
 ## Install (easy)
 

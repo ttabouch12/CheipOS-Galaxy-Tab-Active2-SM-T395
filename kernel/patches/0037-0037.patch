@@ -1,7 +1,7 @@
 From ecbc8fc3c8ef24333d99bcdb910c5ec683c6d0db Mon Sep 17 00:00:00 2001
 From: b <b@b>
 Date: Fri, 11 Dec 2026 19:22:31 +0000
-Subject: [PATCH 37/44] 0037
+Subject: [PATCH 37/45] 0037
 
 ---
  drivers/gpu/drm/panel/panel-samsung-s6d7aa0.c | 24 ++++++++++++++-----

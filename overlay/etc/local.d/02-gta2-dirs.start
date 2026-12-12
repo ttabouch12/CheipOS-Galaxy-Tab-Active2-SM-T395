@@ -1,0 +1,5 @@
+#!/bin/sh
+# data dirs on /userdata for Docker and Flatpak (the system file stays small)
+mkdir -p /userdata/gta2srv/docker /userdata/gta2srv/flatpak
+[ -e /var/lib/flatpak ] || ln -s /userdata/gta2srv/flatpak /var/lib/flatpak
+exit 0
